@@ -20,6 +20,10 @@ Usage:
   ./bin/install_server [--dry-run] [--mode docker|podman|proxmox|systemd]
   ./bin/install_server --dry-run --non-interactive --answers bin/install_server.answers.example.json
 
+Native updates:
+  When the calendar uses a running WeatherProxy on loopback, choose both
+  components (default), the calendar only, or WeatherProxy only.
+
 Useful first run:
   ./bin/install_server --dry-run
 

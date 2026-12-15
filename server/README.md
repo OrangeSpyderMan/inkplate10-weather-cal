@@ -147,7 +147,41 @@ that explicitly selects `renderer: firefox` must use `update_reconfigure` so
 the installer can migrate it to Pillow. Users that still require the historical
 Firefox renderer should remain on a v3.x release.
 
-Logs:
+### Updating a local WeatherProxy
+
+Run `./bin/install_server --mode systemd --dry-run` to preview an update.
+Choose `update` to preserve the calendar configuration and secrets. During
+`update` and `update_reconfigure`, the installer offers a component menu if
+all of the following checks pass.
+
+- The installed calendar uses `weatherproxy` at `localhost` or a literal
+  IPv4 or IPv6 loopback address.
+- Both `weather-proxy-web` and `weather-proxy-worker` are running under
+  `weatherproxy` in the same installation directory.
+- The configured proxy responds successfully to `GET /api/v1/health`.
+
+| Choice | Effect |
+| --- | --- |
+| `both` (interactive default) | Update, restart and verify WeatherProxy before updating the calendar. |
+| `calendar` | Leave WeatherProxy alone and continue with the selected calendar action. |
+| `weather-proxy` | Update, restart and verify WeatherProxy, skipping all calendar changes. |
+
+The proxy installer reuses its configuration, environment file and database.
+It restarts both proxy services and allows 60 seconds for the services and
+health endpoint to recover. A failed upgrade or health check stops the
+installer before it changes the calendar. The calendar restart prompt
+(`start_now`) controls only calendar services.
+
+Dry runs perform read-only discovery and show the proposed commands. Remote,
+stopped and unhealthy proxies skip the menu. Use the
+[standalone installer](../docs/weather-proxy.md#installers) for those deployments.
+
+Non-interactive updates keep the existing calendar-only default. To opt in,
+set `"update_components": "both"` or `"update_components": "weather-proxy"`
+in the JSON answers file. An explicit proxy update fails before making
+changes if the local proxy cannot be detected.
+
+### Service logs
 
 ```bash
 docker compose logs -f

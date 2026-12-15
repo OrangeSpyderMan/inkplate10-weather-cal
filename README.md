@@ -287,6 +287,10 @@ Re-run the installer later to update an existing install. It will detect
 existing Docker, Podman, or systemd files and offer to update the application
 while preserving config/secrets, reconfigure config/secrets, or abort.
 
+When a native systemd calendar uses a running local WeatherProxy, the
+[update menu](server/README.md#updating-a-local-weatherproxy) offers both
+components by default. You can also update either one separately.
+
 The Proxmox option directs you to the dedicated fresh-install-only preview:
 
 ```bash

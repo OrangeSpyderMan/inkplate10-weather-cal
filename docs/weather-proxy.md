@@ -62,6 +62,12 @@ deployment. Use a separate store and MQTT client ID for independent deployments.
 
 ## Installers
 
+For a running native proxy on the same host as the calendar, the
+[calendar installer](../server/README.md#updating-a-local-weatherproxy)
+can update both services together or either component individually.
+Select `update` in `./bin/install_server --mode systemd` to see the choices
+when the calendar connects over loopback.
+
 The component installer accepts a complete multi-location config and optional
 environment file. It preserves existing config, secrets, and data during updates;
 `--replace-config` explicitly replaces config/secrets and keeps private `.bak`
