@@ -4,9 +4,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import math
 import time
-from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 
 import requests
 
@@ -43,10 +43,10 @@ class RateLimited(ValueError):
 
 @contextmanager
 def request_budget(guard):
-    last_request = {}
-    token = _budget.set((guard, last_request))
+    attempts = []
+    token = _budget.set((guard, attempts))
     try:
-        yield last_request
+        yield attempts
     finally:
         _budget.reset(token)
 
@@ -56,16 +56,19 @@ def request(method, *args, **kwargs):
     if budget is None:
         response = getattr(requests, method)(*args, **kwargs)
     else:
-        guard, last_request = budget
-        last_request.clear()
+        guard, attempts = budget
         guard()
-        last_request["endpoint"] = _endpoint(args[0] if args else kwargs["url"])
+        attempt = {"endpoint": _endpoint(args[0] if args else kwargs["url"])}
+        attempts.append(attempt)
         started = time.monotonic()
         try:
             response = getattr(requests, method)(*args, **kwargs)
-            last_request["status_code"] = response.status_code
+            attempt["status_code"] = response.status_code
+        except requests.RequestException as exc:
+            attempt["error"] = type(exc).__name__
+            raise
         finally:
-            last_request["duration_ms"] = round((time.monotonic() - started) * 1000)
+            attempt["duration_ms"] = round((time.monotonic() - started) * 1000)
     if response.status_code == 429:
         retry = response.headers.get("Retry-After", "60")
         try:

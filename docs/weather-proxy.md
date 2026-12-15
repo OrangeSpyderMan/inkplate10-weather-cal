@@ -273,11 +273,12 @@ Revisions advance on state changes, including freshness transitions, rather than
 on each client read. A forecast outage does not block observation publication.
 
 For failed jobs, inspect `/api/v1/status` and the worker log. Each failure logs
-the job, provider, exception category, consecutive count, retry delay and last
-HTTP request. The job retains `last_failure_at` and `last_request` until success.
-Request details include a fixed endpoint label, duration in milliseconds and
-HTTP status if received. An empty object means no request was sent for that
-step. A successful response may still be followed by a validation error.
+the job, provider, exception category, consecutive count, retry delay and
+HTTP requests. The job retains `last_failure_at` until success. Its `requests`
+list describes the latest attempt, including successful calls before a failure.
+Each entry shows a fixed endpoint label, duration in milliseconds and HTTP
+status or transport error category. An empty list means no request was sent.
+A successful response may still be followed by a validation error.
 URLs, dynamic identifiers, response bodies and exception messages are omitted.
 
 With MQTT enabled, the configurable root defaults to `weatherproxy`:

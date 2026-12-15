@@ -59,7 +59,7 @@ class Worker:
         if status.get("next_at", 0) > now and not (force and status.get("retry_at", 0) <= now):
             return
         try:
-            with request_budget(lambda: self.guard(account)) as last_request:
+            with request_budget(lambda: self.guard(account)) as attempts:
                 operation()
             status = {"next_at": self.clock() + interval, "last_success_at": iso(self.clock()),
                       "failures": 0, "retry_at": 0, "error": None}
@@ -68,7 +68,8 @@ class Worker:
             # A forecast can require several calls. Bound retries during a
             # sustained outage without locking a short refresh cycle out for an hour.
             transient = isinstance(exc, (http_errors.Timeout, http_errors.ConnectionError))
-            transient |= 500 <= last_request.get("status_code", 0) < 600
+            if attempts and 500 <= attempts[-1].get("status_code", 0) < 600:
+                transient = True
             cap = 600 if key.startswith("forecast/") and transient else 3600
             delay = min(cap, 30 * 2 ** min(failures - 1, 7)) + random.uniform(0, 5)
             if isinstance(exc, RateLimited):
@@ -78,12 +79,13 @@ class Worker:
             failed_at = self.clock()
             status.update(next_at=failed_at + delay, retry_at=failed_at + delay,
                           failures=failures, error=type(exc).__name__,
-                          last_failure_at=iso(failed_at), last_request=last_request)
+                          last_failure_at=iso(failed_at))
             logging.getLogger(__name__).warning(
-                "job=%s provider=%s error=%s failures=%d last_request=%s retry_in=%.1fs",
+                "job=%s provider=%s error=%s failures=%d requests=%s retry_in=%.1fs",
                 key, self.config["accounts"][account]["provider"], status["error"],
-                failures, last_request, delay,
+                failures, attempts, delay,
             )
+        status["requests"] = attempts
         self.store.put(f"jobs/{key}", status)
 
     def fetch_forecast(self, name, location):
