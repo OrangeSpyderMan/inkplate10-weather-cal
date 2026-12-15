@@ -1,9 +1,12 @@
 import copy
 import hashlib
 import json
+import logging
 import random
 import time
 import uuid
+
+from requests import exceptions as http_errors
 
 from weather.http import RateLimited, request_budget
 from weather.models import cardinal_direction
@@ -56,20 +59,33 @@ class Worker:
         if status.get("next_at", 0) > now and not (force and status.get("retry_at", 0) <= now):
             return
         try:
-            with request_budget(lambda: self.guard(account)):
+            with request_budget(lambda: self.guard(account)) as attempts:
                 operation()
             status = {"next_at": self.clock() + interval, "last_success_at": iso(self.clock()),
                       "failures": 0, "retry_at": 0, "error": None}
         except Exception as exc:
             failures = status.get("failures", 0) + 1
-            delay = min(3600, 30 * 2 ** min(failures - 1, 7)) + random.uniform(0, 5)
+            # A forecast can require several calls. Bound retries during a
+            # sustained outage without locking a short refresh cycle out for an hour.
+            transient = isinstance(exc, (http_errors.Timeout, http_errors.ConnectionError))
+            if attempts and 500 <= attempts[-1].get("status_code", 0) < 600:
+                transient = True
+            cap = 600 if key.startswith("forecast/") and transient else 3600
+            delay = min(cap, 30 * 2 ** min(failures - 1, 7)) + random.uniform(0, 5)
             if isinstance(exc, RateLimited):
                 delay = max(delay, exc.retry_after)
                 self.store.put(f"cooldown/{account}", {"until": self.clock() + delay})
-            # Provider exception text can contain URLs, credentials or bodies.
-            # Operational status deliberately records only a safe category.
-            status.update(next_at=self.clock() + delay, retry_at=self.clock() + delay,
-                          failures=failures, error=type(exc).__name__)
+            # Never log exception text, URLs, credentials or response bodies.
+            failed_at = self.clock()
+            status.update(next_at=failed_at + delay, retry_at=failed_at + delay,
+                          failures=failures, error=type(exc).__name__,
+                          last_failure_at=iso(failed_at))
+            logging.getLogger(__name__).warning(
+                "job=%s provider=%s error=%s failures=%d requests=%s retry_in=%.1fs",
+                key, self.config["accounts"][account]["provider"], status["error"],
+                failures, attempts, delay,
+            )
+        status["requests"] = attempts
         self.store.put(f"jobs/{key}", status)
 
     def fetch_forecast(self, name, location):

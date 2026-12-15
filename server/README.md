@@ -211,6 +211,15 @@ three-hour forecast slots are complete. OpenWeather requires a separate
 One Call by Call subscription for API 4.0; check its current pricing and free
 allowance before enabling this provider.
 
+If the daily timeline times out, the v4 client logs a warning, omits the
+daily temperature minimum and maximum, and continues fetching hourly data.
+This applies both to direct requests and to WeatherProxy. Current and hourly
+data are still required. Rate limits and authentication errors stop the fetch.
+
+The v4 client uses HTTPS for every page, including when a pagination link
+specifies HTTP. It accepts only the original OpenWeather host and endpoint
+and does not follow redirects.
+
 When the v4 current response contains weather alert IDs, the display shows a
 warning indicator and the normalized snapshot includes:
 
@@ -357,6 +366,13 @@ The current payload schema is `2.0`. Wind measurements use `wind.value`;
 the OpenWeatherMap v4-specific `wind.real` field from schema `1.0` has been
 removed.
 
+During a WeatherProxy forecast outage, the calendar can still generate a new
+snapshot and PNG. A partial snapshot has `forecast.available` set to `false`,
+a `forecast.reason`, an empty `hourly` list and only fresh observations in
+`current` (possibly empty). It omits forecast icons, alerts and daily extremes.
+The producer remains degraded and `last_success_at` refers to its last full
+cycle. Check `weather.generated_at` for the latest rendered snapshot.
+
 Operational producer state is exposed separately:
 
 ```text
@@ -438,6 +454,14 @@ During an update or after an incomplete first cycle it returns `503`. Readiness
 markers created before hashes were added are upgraded in place when their
 recorded file signatures still match, so deployment does not require an
 immediate successful weather-provider request.
+
+When producer status is available, readiness also requires a healthy producer.
+A degraded cycle, including retries in progress, returns `503` with
+`producer_problem` even if the last files remain valid and downloadable.
+An always-on producer is overdue after two refresh intervals plus 120 seconds
+without a successful cycle. Completed one-shot runs have no expiry. Legacy
+deployments without a status file retain the file checks alone. Use
+`/api/v1/health` for web process liveness and `/api/v1/status` for diagnostics.
 
 The per-output status endpoint returns the completed output's SHA-256 and
 generation time. Firmware can compare that hash with its retained value and

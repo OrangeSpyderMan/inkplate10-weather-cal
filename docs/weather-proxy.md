@@ -26,7 +26,12 @@ an earlier fetch, at most once per `event_min_seconds` (default 60 seconds).
 Per-account hourly and ten-second request budgets cover every actual HTTP call,
 including authentication and location lookup. These are operator-selected
 budgets, not assertions about the provider's allowance; tune them for your plan
-and number of locations. Provider 429 responses trigger account-wide cooldown.
+and number of locations. Provider 429 responses trigger account-wide cooldown
+and respect `Retry-After`. Forecast timeouts, connection failures and HTTP 5xx
+errors retry after 30 seconds, then double up to ten minutes, with up to five
+seconds of jitter. Other failures retain the one-hour backoff ceiling. A
+successful fetch restores the configured refresh interval. Retries consume the
+same request budgets as scheduled fetches.
 
 ## Storage
 
@@ -267,6 +272,18 @@ versus an observation. A stopped worker cannot make old HTTP readings look live.
 Revisions advance on state changes, including freshness transitions, rather than
 on each client read. A forecast outage does not block observation publication.
 
+For failed jobs, inspect `/api/v1/status` and the worker log. Each failure logs
+the job, provider, exception category, consecutive count, retry delay and
+HTTP requests. The job retains `last_failure_at` until success. Its `requests`
+list describes the latest attempt, including successful calls before a failure.
+Each entry shows a fixed endpoint label, duration in milliseconds and HTTP
+status or transport error category. An empty list means no request was sent.
+A successful response may still be followed by a validation error.
+OpenWeather v4 can complete without daily temperature extremes if the daily
+timeline times out. In this case the job succeeds and its `requests` list
+still shows the timeout alongside the current and hourly responses.
+URLs, dynamic identifiers, response bodies and exception messages are omitted.
+
 With MQTT enabled, the configurable root defaults to `weatherproxy`:
 
 ```text
@@ -305,10 +322,17 @@ location: Landry, FR
 ```
 
 The top-level calendar location remains accepted for compatibility; map
-coordinates come from proxy location metadata. The adapter selects calendar
-forecast slots, rejects stale or insufficient forecasts, and never silently
-falls back to a direct upstream call. Supply enough OWM hours for the calendar's
-desired horizon. AccuWeather retains its existing evenly sampled 12-hour behavior.
+coordinates come from proxy location metadata. Supply enough OWM hours for the
+calendar's desired horizon. AccuWeather retains its evenly sampled 12-hour
+behavior. Migration still requires a complete, fresh forecast.
+
+When a valid proxy response has a stale or unavailable forecast, or too few
+future slots, the calendar continues rendering at the configured interval.
+It displays the date, fresh station readings and “Forecast unavailable”.
+The producer stays degraded until a complete forecast returns. The calendar
+never contacts the upstream provider directly. If the proxy itself cannot be
+reached or returns an incompatible response, the producer keeps the previous
+files and retries after two minutes.
 
 The calendar web service forwards location discovery and weather reads under its
 own origin. The web app displays a server-rendered calendar PNG and a live

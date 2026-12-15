@@ -125,18 +125,23 @@ jobs:
             enabled: true
             port: 8080
           EOF
-          cat > "$RUNNER_TEMP/inkplate-data/weather.json" <<'EOF'
-          {"schema_version":"2.0","generated_at":"2026-06-09T00:00:00+00:00","current":{},"hourly":[]}
-          EOF
           mkdir -p "$RUNNER_TEMP/inkplate-data/outputs/inkplate10-portrait"
           printf '\211PNG\r\n\032\n' > "$RUNNER_TEMP/inkplate-data/outputs/inkplate10-portrait/calendar.png"
           python3 - <<'PY'
           import json
           import hashlib
           import os
+          from datetime import datetime, timezone
           from pathlib import Path
 
           root = Path(os.environ["RUNNER_TEMP"]) / "inkplate-data"
+          now = datetime.now(timezone.utc).isoformat()
+          (root / "weather.json").write_text(json.dumps({
+              "schema_version": "2.0",
+              "generated_at": now,
+              "current": {},
+              "hourly": [],
+          }), encoding="utf-8")
 
           def artifact(path):
               stat = path.stat()
@@ -151,7 +156,7 @@ jobs:
               }
 
           ready = {
-              "generated_at": "2026-06-09T00:00:00+00:00",
+              "generated_at": now,
               "snapshot": artifact(root / "weather.json"),
               "outputs": {
                   "inkplate10-portrait": artifact(
@@ -162,8 +167,13 @@ jobs:
           (root / "ready.json").write_text(json.dumps(ready), encoding="utf-8")
           (root / "server-status.json").write_text(json.dumps({
               "schema_version": "1.0",
-              "updated_at": "2026-06-09T00:00:00+00:00",
-              "producer": {"state": "ready"},
+              "updated_at": now,
+              "producer": {
+                  "state": "ready",
+                  "mode": "always_on",
+                  "last_success_at": now,
+                  "refresh_interval_seconds": 900,
+              },
               "readiness": {},
           }), encoding="utf-8")
           PY

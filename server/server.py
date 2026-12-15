@@ -13,6 +13,7 @@ from configuration import load_config
 from producer_config import ProducerConfig, producer_enabled
 from redaction import exception_text
 from renderers import build_renderer
+from weather.service import ForecastUnavailable
 from weather.snapshot import WeatherSnapshot
 from server_status import ServerStatus, sanitized_error, utc_now
 from weather.providers import (
@@ -232,7 +233,17 @@ def apply_current_conditions(daily_summary, realtime_svc):
 def build_weather_snapshot(
     weather_svc, realtime_svc, weather_service_type, weather_metric
 ):
-    forecast = weather_svc.fetch().validate()
+    try:
+        forecast = weather_svc.fetch().validate()
+    except ForecastUnavailable as exc:
+        log.warning("Rendering calendar without a forecast: %s", exc)
+        return WeatherSnapshot(
+            daily_summary=exc.observations,
+            hourly_forecasts=[],
+            weather_source=weather_service_type,
+            metric=weather_metric,
+            forecast_error=sanitized_error("weather", exc),
+        )
     forecast.current = apply_current_conditions(
         forecast.current,
         realtime_svc,
@@ -341,18 +352,27 @@ def produce_artifacts(
 
     publish_weather_snapshot(weather_publisher, snapshot)
     if status is not None:
-        success_at = utc_now()
+        completed_at = utc_now()
         next_refresh_at = None
         if next_refresh_seconds is not None:
-            next_refresh_at = success_at + timedelta(
+            next_refresh_at = completed_at + timedelta(
                 seconds=next_refresh_seconds
             )
-        status.transition(
-            success_state,
-            success_at=success_at,
-            next_refresh_at=next_refresh_at,
-            weather_generated_at=snapshot.generated_at,
-        )
+        if snapshot.forecast_error:
+            status.transition(
+                "degraded",
+                failure_at=completed_at,
+                error=snapshot.forecast_error,
+                next_refresh_at=next_refresh_at,
+                weather_generated_at=snapshot.generated_at,
+            )
+        else:
+            status.transition(
+                success_state,
+                success_at=completed_at,
+                next_refresh_at=next_refresh_at,
+                weather_generated_at=snapshot.generated_at,
+            )
     return True
 
 

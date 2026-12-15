@@ -66,6 +66,12 @@ class PillowCalendarRendererTests(unittest.TestCase):
                     (94, 318), expected_value, "mm/h", live=expected_live,
                 )
 
+    def test_empty_forecast_has_an_explicit_label(self):
+        canvas = CalendarCanvas(825, 1200, supersample=1)
+        with patch.object(canvas, "_text", wraps=canvas._text) as text:
+            canvas._forecast([])
+        self.assertEqual(text.call_args.args[0], "Forecast unavailable")
+
     def test_renders_complete_grayscale_calendar_atomically(self):
         snapshot = SimpleNamespace(
             daily_summary={

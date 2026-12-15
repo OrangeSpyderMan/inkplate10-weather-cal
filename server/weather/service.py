@@ -9,6 +9,14 @@ class ProviderConfigurationError(ValueError):
     pass
 
 
+class ForecastUnavailable(ValueError):
+    """A valid weather response with no usable forecast for the calendar."""
+
+    def __init__(self, message, observations):
+        super().__init__(message)
+        self.observations = observations
+
+
 class ForecastProvider(ABC):
     def __init__(
         self,

@@ -16,17 +16,19 @@ class WeatherSnapshot:
         metric=True,
         generated_at=None,
         forecast=None,
+        forecast_error=None,
     ):
         self.forecast = forecast or ForecastData.from_dicts(
             daily_summary,
             hourly_forecasts,
         )
+        self.forecast_error = forecast_error
         self.weather_source = weather_source
         self.metric = metric
         self.generated_at = generated_at or dt.datetime.now(dt.timezone.utc)
 
     def to_payload(self):
-        return {
+        payload = {
             "schema_version": SCHEMA_VERSION,
             "generated_at": self.generated_at.isoformat(),
             "source": self.weather_source,
@@ -34,6 +36,9 @@ class WeatherSnapshot:
             "current": _serializable(self.daily_summary),
             "hourly": _serializable(self.hourly_forecasts),
         }
+        if self.forecast_error:
+            payload["forecast"] = {"available": False, "reason": self.forecast_error["message"]}
+        return payload
 
     @property
     def daily_summary(self):

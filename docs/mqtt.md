@@ -45,6 +45,12 @@ mqtt:
     qos: 0
 ```
 
+The server also publishes partial snapshots when WeatherProxy can supply
+a valid response but no usable forecast. In this case the base snapshot has
+`forecast.available` set to `false`, the retained `/hourly` list is empty and
+`/current` contains only fresh observations. A complete refresh replaces these
+values automatically.
+
 The server publishes after each successful weather refresh. The diagnostic
 listener subscribes when it connects and subscribes again after reconnecting.
 MQTT failures do not stop image rendering or HTTP serving.
