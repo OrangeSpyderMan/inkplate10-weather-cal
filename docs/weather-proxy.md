@@ -26,7 +26,12 @@ an earlier fetch, at most once per `event_min_seconds` (default 60 seconds).
 Per-account hourly and ten-second request budgets cover every actual HTTP call,
 including authentication and location lookup. These are operator-selected
 budgets, not assertions about the provider's allowance; tune them for your plan
-and number of locations. Provider 429 responses trigger account-wide cooldown.
+and number of locations. Provider 429 responses trigger account-wide cooldown
+and respect `Retry-After`. Forecast timeouts, connection failures and HTTP 5xx
+errors retry after 30 seconds, then double up to ten minutes, with up to five
+seconds of jitter. Other failures retain the one-hour backoff ceiling. A
+successful fetch restores the configured refresh interval. Retries consume the
+same request budgets as scheduled fetches.
 
 ## Storage
 

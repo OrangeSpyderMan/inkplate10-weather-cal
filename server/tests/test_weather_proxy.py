@@ -241,6 +241,38 @@ class ProxyTests(StorageTests):
                 get("https://example.test/private-path")
                 self.assertEqual(last["endpoint"], "unknown")
 
+    def test_forecast_timeout_backoff_and_recovery(self):
+        operation = mock.Mock(side_effect=requests.ReadTimeout())
+        with self.assertLogs("weather_proxy.worker", "WARNING"):
+            for count, delay in enumerate([30, 60, 120, 240, 480, 600, 600, 600], 1):
+                self.worker.job("forecast/landry", "owm", 900, operation)
+                job = self.store.get("jobs/forecast/landry")["value"]
+                self.assertEqual(job["failures"], count)
+                self.assertTrue(delay <= job["retry_at"] - self.now <= delay + 5)
+                self.worker.job("forecast/landry", "owm", 900, operation, force=True)
+                self.assertEqual(operation.call_count, count)
+                self.now = job["retry_at"]
+        self.worker.job("forecast/landry", "owm", 900, lambda: None)
+        job = self.store.get("jobs/forecast/landry")["value"]
+        self.assertEqual(job["failures"], 0)
+        self.assertEqual(job["next_at"], self.now + 900)
+
+    def test_server_errors_retry_sooner_but_rate_limits_keep_account_cooldown(self):
+        for code, delay in [(503, 600), (401, 3600), (429, 7200)]:
+            with self.subTest(code=code):
+                self.store.put("jobs/forecast/landry", {"failures": 43})
+                response = mock.Mock(status_code=code, headers={"Retry-After": "7200"})
+                def operation():
+                    get("https://example.test")
+                    raise ValueError("provider error")
+                with mock.patch("weather.http.requests.get", return_value=response),                         self.assertLogs("weather_proxy.worker", "WARNING"):
+                    self.worker.job("forecast/landry", "owm", 900, operation)
+                job = self.store.get("jobs/forecast/landry")["value"]
+                self.assertTrue(delay <= job["retry_at"] - self.now <= delay + 5)
+        with self.assertRaises(RateLimited) as caught:
+            self.worker.guard("owm")
+        self.assertEqual(caught.exception.retry_after, 7200)
+
     def test_shared_account_cooldown_and_budget(self):
         self.config["accounts"]["owm"]["requests_per_hour"] = 1
         self.worker.guard("owm")

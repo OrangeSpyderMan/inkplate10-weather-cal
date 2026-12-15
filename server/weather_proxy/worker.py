@@ -6,6 +6,8 @@ import random
 import time
 import uuid
 
+from requests import exceptions as http_errors
+
 from weather.http import RateLimited, request_budget
 from weather.models import cardinal_direction
 from weather.netatmo.netatmo import NetatmoRealtimeService
@@ -63,7 +65,12 @@ class Worker:
                       "failures": 0, "retry_at": 0, "error": None}
         except Exception as exc:
             failures = status.get("failures", 0) + 1
-            delay = min(3600, 30 * 2 ** min(failures - 1, 7)) + random.uniform(0, 5)
+            # A forecast can require several calls. Bound retries during a
+            # sustained outage without locking a short refresh cycle out for an hour.
+            transient = isinstance(exc, (http_errors.Timeout, http_errors.ConnectionError))
+            transient |= 500 <= last_request.get("status_code", 0) < 600
+            cap = 600 if key.startswith("forecast/") and transient else 3600
+            delay = min(cap, 30 * 2 ** min(failures - 1, 7)) + random.uniform(0, 5)
             if isinstance(exc, RateLimited):
                 delay = max(delay, exc.retry_after)
                 self.store.put(f"cooldown/{account}", {"until": self.clock() + delay})
