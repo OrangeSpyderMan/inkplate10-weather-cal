@@ -211,6 +211,10 @@ three-hour forecast slots are complete. OpenWeather requires a separate
 One Call by Call subscription for API 4.0; check its current pricing and free
 allowance before enabling this provider.
 
+The v4 client uses HTTPS for every page, including when a pagination link
+specifies HTTP. It accepts only the original OpenWeather host and endpoint
+and does not follow redirects.
+
 When the v4 current response contains weather alert IDs, the display shows a
 warning indicator and the normalized snapshot includes:
 

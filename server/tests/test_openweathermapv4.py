@@ -53,7 +53,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
     def tearDown(self):
         self.get_patcher.stop()
 
-    def request(self, url, params=None, timeout=None):
+    def request(self, url, params=None, timeout=None, allow_redirects=False):
         if url.endswith("/geo/1.0/direct"):
             payload = fixture("geocode.json")
         elif url.endswith("/data/4.0/onecall/current"):
@@ -94,6 +94,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
                 "appid": "weather-key",
             },
             timeout=20,
+            allow_redirects=False,
         )
 
     def test_builds_daily_summary_from_current_and_daily_endpoints(self):
@@ -180,6 +181,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
                 "timeline/1h?page=2&units=metric",
                 params=None,
                 timeout=20,
+                allow_redirects=False,
             ),
         )
 
@@ -203,7 +205,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "data": [entry(offset, 15 + offset) for offset in range(21)],
         }
 
-        def request(url, params=None, timeout=None):
+        def request(url, params=None, timeout=None, allow_redirects=False):
             if url.endswith("/data/4.0/onecall/timeline/1h"):
                 return FakeResponse(page)
             raise AssertionError(f"unexpected URL {url}")
@@ -242,7 +244,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "data": [entry(offset, 15 + offset) for offset in range(24)],
         }
 
-        def request(url, params=None, timeout=None):
+        def request(url, params=None, timeout=None, allow_redirects=False):
             if url.endswith("/data/4.0/onecall/timeline/1h"):
                 return FakeResponse(page)
             raise AssertionError(f"unexpected URL {url}")
@@ -284,7 +286,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "data": [entry(offset, 15 + offset) for offset in range(16)],
         }
 
-        def request(url, params=None, timeout=None):
+        def request(url, params=None, timeout=None, allow_redirects=False):
             if url.endswith("/data/4.0/onecall/timeline/1h"):
                 return FakeResponse(page)
             raise AssertionError(f"unexpected URL {url}")
@@ -326,7 +328,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "data": [entry(offset, 15 + offset) for offset in range(48)],
         }
 
-        def request(url, params=None, timeout=None):
+        def request(url, params=None, timeout=None, allow_redirects=False):
             if url.endswith("/data/4.0/onecall/timeline/1h"):
                 return FakeResponse(page)
             raise AssertionError(f"unexpected URL {url}")
@@ -359,7 +361,7 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "timezone_offset": 7200,
             "data": [entry(offset, 15 + offset) for offset in range(15)],
             "next": (
-                "https://api.openweathermap.org/data/4.0/onecall/"
+                "http://api.openweathermap.org/data/4.0/onecall/"
                 "timeline/1h?start=1781042400&appid=weather-key"
             ),
         }
@@ -368,10 +370,11 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             "data": [entry(offset, 12 + offset - 15) for offset in range(15, 22)],
         }
 
-        def request(url, params=None, timeout=None):
+        def request(url, params=None, timeout=None, allow_redirects=False):
             if url.endswith("/data/4.0/onecall/timeline/1h"):
                 return FakeResponse(first_page)
-            if url.endswith(
+            if url == (
+                "https://api.openweathermap.org/data/4.0/onecall/"
                 "timeline/1h?start=1781042400&appid=weather-key&units=metric"
             ):
                 return FakeResponse(second_page)
@@ -392,6 +395,20 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
             [forecast["temperature"]["value"] for forecast in forecasts],
             [18, 21, 24, 27, 12, 15],
         )
+
+    def test_rejects_unexpected_pagination_before_sending_another_request(self):
+        for url in (
+            "https://other.example/data/4.0/onecall/timeline/1h",
+            "https://api.openweathermap.org/unexpected",
+            "https://user@api.openweathermap.org/data/4.0/onecall/timeline/1h",
+        ):
+            with self.subTest(url=url):
+                self.get.reset_mock()
+                self.get.side_effect = [FakeResponse({"data": [], "next": url + "?appid=secret"})]
+                with self.assertRaisesRegex(ValueError, "pagination destination") as error:
+                    self.service.get_hourly_forecast()
+                self.assertNotIn("secret", str(error.exception))
+                self.get.assert_called_once()
 
     def test_normalizes_kelvin_temperature_from_malformed_page(self):
         self.assertEqual(self.service._temperature_value(285.15), 12)

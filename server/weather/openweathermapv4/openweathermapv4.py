@@ -157,8 +157,9 @@ class OpenWeatherMapv4Service(WeatherService):
                 data.get("timezone_offset", timezone_offset)
             )
             records.extend(data.get("data") or [])
-            next_url = data.get("next")
-            url = self._url_with_units(next_url) if next_url else None
+            if len(records) >= required_records or not data.get("next"):
+                break
+            url = self._next_url(data["next"], path)
 
         if len(records) < required_records:
             raise ValueError(
@@ -168,15 +169,21 @@ class OpenWeatherMapv4Service(WeatherService):
 
         return records, timezone_offset
 
-    def _url_with_units(self, url):
+    def _next_url(self, url, path):
+        # OpenWeather sometimes returns HTTP pagination URLs containing appid.
+        # Only reuse query parameters, always on the original HTTPS endpoint.
         parts = urlsplit(url)
+        origin = urlsplit(self.baseurl)
+        if (parts.scheme not in ("http", "https") or
+                parts.netloc != origin.netloc or parts.path != path):
+            raise ValueError("Unexpected OpenWeatherMap v4 pagination destination")
         query = [
             (key, value)
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
             if key != "units"
         ]
         query.append(("units", self.units))
-        return urlunsplit(parts._replace(query=urlencode(query)))
+        return urlunsplit(origin._replace(path=path, query=urlencode(query)))
 
     def _get_location_coords(self, location):
         if isinstance(location, dict):
@@ -197,7 +204,7 @@ class OpenWeatherMapv4Service(WeatherService):
         return data[0]["lat"], data[0]["lon"]
 
     def _get_json(self, url, params=None):
-        response = http.get(url, params=params, timeout=20)
+        response = http.get(url, params=params, timeout=20, allow_redirects=False)
         try:
             if response.status_code != 200:
                 raise ValueError(
