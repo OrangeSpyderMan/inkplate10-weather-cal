@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import server
+from artifacts import ArtifactStore
+from output_profiles import load_output_profiles
 from producer_config import ProducerConfig
+from server_status import ServerStatus
+from weather.weatherproxy.weatherproxy import WeatherProxyService
 from weather.providers import build_forecast_provider
 from web import create_app
 
@@ -31,6 +37,90 @@ class CalendarProxyTests(unittest.TestCase):
         config["current_conditions"] = {"source": "netatmo"}
         with self.assertRaisesRegex(ValueError, "second current-conditions overlay"):
             ProducerConfig.from_config(config)
+
+    def payload(self):
+        return {
+            "schema_version": "2.1",
+            "location": {"id": "landry", "timezone": "Europe/Paris"},
+            "units": "metric", "source": "openweathermapv4",
+            "forecast": {"available": True, "stale": True},
+            "current": {
+                "temperature": {"unit": "°C", "value": 8, "live": True, "min": 3, "max": 10},
+                "icon": "icon/cloudy.png", "alerts": {"active": True},
+                "humidity": 80, "wind": {"unit": "kmh", "value": 15},
+            },
+            "measurement_metadata": {
+                "temperature": {"kind": "observation", "stale": False},
+                "humidity": {"kind": "observation", "stale": False},
+                "wind": {"kind": "observation", "stale": True},
+                "icon": {"kind": "forecast", "stale": True},
+            },
+            "hourly": [],
+        }
+
+    @mock.patch("server.log")
+    def test_degraded_render_publishes_fresh_readings_then_recovers(self, log):
+        adapter = WeatherProxyService("http://proxy", "landry", num_hours=1, forecast_slice_hours=1)
+        profiles, default = load_output_profiles({})
+        publisher = mock.Mock()
+        data = self.payload()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adapter, "_get", return_value=data):
+            store = ArtifactStore(root)
+            status = ServerStatus(store, mode="always_on", refresh_seconds=900,
+                                  forecast_provider="weatherproxy", realtime_provider="weather",
+                                  profiles=profiles)
+            client = create_app(data_dir=root).test_client()
+            def produce():
+                return server.produce_artifacts(
+                    adapter, None, "weatherproxy", True, publisher, "missing-map.png",
+                    profiles, server.build_output_renderers(profiles), store,
+                    status=status, next_refresh_seconds=900,
+                )
+
+            self.assertTrue(produce())
+            stale = client.get("/api/v1/weather").json
+            self.assertEqual(stale["current"], {
+                "temperature": {"unit": "°C", "value": 8, "live": True}, "humidity": 80})
+            self.assertEqual(stale["hourly"], [])
+            self.assertFalse(stale["forecast"]["available"])
+            self.assertEqual(publisher.publish_snapshot.call_args.args[0].to_payload(), stale)
+            self.assertEqual(client.get("/api/v1/ready").status_code, 503)
+            self.assertEqual(client.get(f"/api/v1/outputs/{default}/status").status_code, 200)
+            producer = store.read_status()["producer"]
+            self.assertEqual(producer["state"], "degraded")
+            self.assertIsNone(producer["last_success_at"])
+            self.assertIsNotNone(producer["next_refresh_at"])
+            self.assertIn("stale", store.read_status()["error"]["message"])
+
+            data["forecast"]["stale"] = False
+            data["hourly"] = [{
+                "dt": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).isoformat(),
+                "icon": "icon/cloudy.png", "temperature": {"unit": "°C", "value": 10},
+                "rain_probability": 0,
+            }]
+            self.assertTrue(produce())
+            restored = client.get("/api/v1/weather").json
+            self.assertNotIn("forecast", restored)
+            self.assertEqual(len(restored["hourly"]), 1)
+            self.assertEqual(client.get("/api/v1/ready").status_code, 200)
+            self.assertIsNone(store.read_status()["error"])
+
+    @mock.patch("server.log")
+    def test_no_readings_and_invalid_proxy_responses_are_distinct(self, log):
+        data = self.payload()
+        data["measurement_metadata"] = {}
+        adapter = WeatherProxyService("http://proxy", "landry")
+        with mock.patch.object(adapter, "_get", return_value=data):
+            for available in (False, True):
+                data["forecast"] = {"available": available, "stale": not available}
+                snapshot = server.build_weather_snapshot(adapter, None, "weatherproxy", True)
+                self.assertEqual(snapshot.daily_summary, {})
+                self.assertIsNotNone(snapshot.forecast_error)
+            data["forecast"]["stale"] = True
+            for key, invalid in (("schema_version", "1.0"), ("location", {"id": "other"}),
+                                 ("units", "imperial"), ("forecast", {})):
+                with mock.patch.dict(data, {key: invalid}), self.assertRaises(ValueError):
+                    server.build_weather_snapshot(adapter, None, "weatherproxy", True)
 
     def test_browser_forwarding_uses_private_token_and_conditional_headers(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {

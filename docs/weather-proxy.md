@@ -318,10 +318,17 @@ location: Landry, FR
 ```
 
 The top-level calendar location remains accepted for compatibility; map
-coordinates come from proxy location metadata. The adapter selects calendar
-forecast slots, rejects stale or insufficient forecasts, and never silently
-falls back to a direct upstream call. Supply enough OWM hours for the calendar's
-desired horizon. AccuWeather retains its existing evenly sampled 12-hour behavior.
+coordinates come from proxy location metadata. Supply enough OWM hours for the
+calendar's desired horizon. AccuWeather retains its evenly sampled 12-hour
+behavior. Migration still requires a complete, fresh forecast.
+
+When a valid proxy response has a stale or unavailable forecast, or too few
+future slots, the calendar continues rendering at the configured interval.
+It displays the date, fresh station readings and “Forecast unavailable”.
+The producer stays degraded until a complete forecast returns. The calendar
+never contacts the upstream provider directly. If the proxy itself cannot be
+reached or returns an incompatible response, the producer keeps the previous
+files and retries after two minutes.
 
 The calendar web service forwards location discovery and weather reads under its
 own origin. The web app displays a server-rendered calendar PNG and a live

@@ -129,8 +129,9 @@ class CalendarCanvas:
         if temperature.get("live"):
             self._live_indicator((731, 242))
 
-        self._circle((731, 499), 62, fill=0)
-        self._icon(current.get("icon"), (731, 499), 103, invert=True)
+        if current.get("icon"):
+            self._circle((731, 499), 62, fill=0)
+            self._icon(current["icon"], (731, 499), 103, invert=True)
         if (current.get("alerts") or {}).get("active"):
             self._badge_icon("icon/siren.png", (672, 445), 72)
 
@@ -200,6 +201,7 @@ class CalendarCanvas:
     def _forecast(self, hourly):
         forecasts = list(hourly[:MAX_FORECAST_COLUMNS])
         if not forecasts:
+            self._text("Forecast unavailable", (412, 876), 42, bold=True)
             return
         count = len(forecasts)
         column = 760 / count

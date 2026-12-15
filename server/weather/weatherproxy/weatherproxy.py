@@ -5,7 +5,22 @@ from zoneinfo import ZoneInfo
 from .. import http
 from ..models import ForecastData
 from ..selection import even_select
-from ..service import ProviderConfigurationError
+from ..service import ForecastUnavailable, ProviderConfigurationError
+
+
+def fresh_observations(data):
+    """Keep only measurements the proxy explicitly marks as fresh observations."""
+    current = {}
+    for field, metadata in data.get("measurement_metadata", {}).items():
+        if metadata.get("kind") != "observation" or metadata.get("stale") is not False:
+            continue
+        if field in data["current"]:
+            current[field] = data["current"][field]
+    if "temperature" in current:
+        # The proxy overlays station temperature on forecast daily extremes.
+        current["temperature"] = {k: v for k, v in current["temperature"].items()
+                                  if k not in ("min", "max")}
+    return current
 
 
 class WeatherProxyService:
@@ -49,15 +64,20 @@ class WeatherProxyService:
 
     def forecast_from_payload(self, data):
         """Validate and select slots from a cached proxy response."""
-        if data.get("schema_version") != "2.1" or not data.get("forecast", {}).get("available"):
+        if data.get("schema_version") != "2.1" or not isinstance(data.get("forecast"), dict):
             raise ValueError("WeatherProxy has no compatible forecast")
-        self.metadata = data["location"]
-        if self.metadata["id"] != self.location:
+        if data["location"]["id"] != self.location:
             raise ValueError("WeatherProxy returned a different location")
         if data.get("units") != ("metric" if self.metric else "imperial"):
             raise ValueError("WeatherProxy returned unexpected units")
-        if data["forecast"].get("stale"):
-            raise ValueError("WeatherProxy forecast is stale")
+        self.metadata = data["location"]
+        forecast = data["forecast"]
+        if not isinstance(forecast.get("available"), bool) or not isinstance(forecast.get("stale"), bool):
+            raise ValueError("Invalid WeatherProxy forecast status")
+        if not forecast["available"]:
+            raise ForecastUnavailable("WeatherProxy forecast is unavailable", fresh_observations(data))
+        if forecast["stale"]:
+            raise ForecastUnavailable("WeatherProxy forecast is stale", fresh_observations(data))
         cutoff = datetime.now(timezone.utc) + timedelta(minutes=self.forecast_lead_minutes)
         hourly = []
         for value in data["hourly"]:
@@ -68,7 +88,8 @@ class WeatherProxyService:
             if entry["dt"] > cutoff and (data["source"] == "accuweather" or slot % self.forecast_slice_hours == 0):
                 hourly.append(entry)
         if len(hourly) < self.num_hours:
-            raise ValueError("WeatherProxy has insufficient future forecast slots")
+            raise ForecastUnavailable("WeatherProxy has insufficient future forecast slots",
+                                      fresh_observations(data))
         hourly = even_select(self.num_hours, hourly) if data["source"] == "accuweather" else hourly[:self.num_hours]
         return ForecastData.from_dicts(data["current"], hourly).validate()
 

@@ -357,6 +357,13 @@ The current payload schema is `2.0`. Wind measurements use `wind.value`;
 the OpenWeatherMap v4-specific `wind.real` field from schema `1.0` has been
 removed.
 
+During a WeatherProxy forecast outage, the calendar can still generate a new
+snapshot and PNG. A partial snapshot has `forecast.available` set to `false`,
+a `forecast.reason`, an empty `hourly` list and only fresh observations in
+`current` (possibly empty). It omits forecast icons, alerts and daily extremes.
+The producer remains degraded and `last_success_at` refers to its last full
+cycle. Check `weather.generated_at` for the latest rendered snapshot.
+
 Operational producer state is exposed separately:
 
 ```text
