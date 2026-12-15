@@ -211,6 +211,11 @@ three-hour forecast slots are complete. OpenWeather requires a separate
 One Call by Call subscription for API 4.0; check its current pricing and free
 allowance before enabling this provider.
 
+If the daily timeline times out, the v4 client logs a warning, omits the
+daily temperature minimum and maximum, and continues fetching hourly data.
+This applies both to direct requests and to WeatherProxy. Current and hourly
+data are still required. Rate limits and authentication errors stop the fetch.
+
 The v4 client uses HTTPS for every page, including when a pagination link
 specifies HTTP. It accepts only the original OpenWeather host and endpoint
 and does not follow redirects.

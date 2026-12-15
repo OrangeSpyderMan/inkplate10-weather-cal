@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -35,12 +36,7 @@ class OpenWeatherMapv4Service(WeatherService):
         current_records, _ = self._get_records(
             "/data/4.0/onecall/current"
         )
-        daily_records, _ = self._get_records(
-            "/data/4.0/onecall/timeline/1day",
-            required_records=1,
-        )
         current = current_records[0]
-        daily = daily_records[0]
         alert_ids = current.get("alerts") or []
         metric = self.units == "metric"
 
@@ -53,10 +49,21 @@ class OpenWeatherMapv4Service(WeatherService):
             "temperature": {
                 "unit": self._temperature_unit(),
                 "value": round(self._temperature_value(current["temp"])),
-                "min": round(self._temperature_value(daily["temp"]["min"])),
-                "max": round(self._temperature_value(daily["temp"]["max"])),
             },
         }
+        # Only the daily extremes depend on this request. A timeout must
+        # not prevent the independent hourly timeline from being fetched.
+        try:
+            daily_records, _ = self._get_records("/data/4.0/onecall/timeline/1day")
+        except requests.Timeout as exc:
+            logging.getLogger(__name__).warning(
+                "OpenWeatherMap /data/4.0/onecall/timeline/1day %s, omitting daily extremes",
+                type(exc).__name__,
+            )
+        else:
+            daily = daily_records[0]["temp"]
+            for field in ("min", "max"):
+                summary["temperature"][field] = round(self._temperature_value(daily[field]))
         if "wind_speed" in current:
             summary["wind"] = {
                 "unit": "m/s" if metric else "mph",

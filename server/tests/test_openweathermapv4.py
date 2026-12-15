@@ -5,6 +5,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import requests
+
 
 SERVER_DIR = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE_DIR = (
@@ -14,6 +16,7 @@ FIXTURE_DIR = (
 )
 sys.path.insert(0, str(SERVER_DIR))
 
+from weather.http import RateLimited, request_budget
 from weather.openweathermapv4.openweathermapv4 import OpenWeatherMapv4Service
 
 
@@ -129,6 +132,50 @@ class OpenWeatherMapv4ServiceTests(unittest.TestCase):
                 },
             },
         )
+
+    def test_daily_timeout_preserves_current_and_paginated_hourly_data(self):
+        def request(url, **kwargs):
+            if url.endswith("/timeline/1day"):
+                raise requests.ReadTimeout("private-key")
+            return self.request(url, **kwargs)
+
+        self.get.side_effect = request
+        now = datetime(2026, 6, 9, 7, 20, tzinfo=timezone.utc)
+        with (
+            self.freeze_provider_time(now),
+            request_budget(lambda: None) as attempts,
+            self.assertLogs("weather.openweathermapv4.openweathermapv4", "WARNING") as logs,
+        ):
+            forecast = self.service.fetch()
+        self.assertNotIn("private-key", str(logs.output))
+        self.assertEqual(forecast.current.temperature.to_dict(), {"unit": "°C", "value": 16})
+        self.assertEqual(len(forecast.hourly), 6)
+        self.assertEqual([item.get("status_code") for item in attempts], [200, None, 200, 200])
+        self.assertEqual(attempts[1]["error"], "ReadTimeout")
+        self.get.side_effect = self.request
+        self.assertEqual(self.service.get_daily_summary()["temperature"]["max"], 24)
+
+    def test_daily_rate_limit_and_authentication_failures_stop_fetch(self):
+        for code, exception in [(429, RateLimited), (401, ValueError)]:
+            with self.subTest(code=code):
+                self.get.reset_mock()
+                failure = FakeResponse({}, code)
+                failure.headers = {}
+                self.get.side_effect = [FakeResponse(fixture("current.json")), failure]
+                with self.assertRaises(exception):
+                    self.service.fetch()
+                self.assertEqual(self.get.call_count, 2)
+                self.assertTrue(failure.closed)
+
+    def test_current_and_hourly_timeouts_still_fail_the_fetch(self):
+        for suffix in ("/current", "/timeline/1h"):
+            def request(url, **kwargs):
+                if url.endswith(suffix):
+                    raise requests.ReadTimeout()
+                return self.request(url, **kwargs)
+            self.get.side_effect = request
+            with self.subTest(suffix=suffix), self.assertRaises(requests.ReadTimeout):
+                self.service.fetch()
 
     def test_fetch_returns_complete_typed_forecast(self):
         location_timezone = timezone(timedelta(hours=2))

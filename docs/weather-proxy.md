@@ -279,6 +279,9 @@ list describes the latest attempt, including successful calls before a failure.
 Each entry shows a fixed endpoint label, duration in milliseconds and HTTP
 status or transport error category. An empty list means no request was sent.
 A successful response may still be followed by a validation error.
+OpenWeather v4 can complete without daily temperature extremes if the daily
+timeline times out. In this case the job succeeds and its `requests` list
+still shows the timeout alongside the current and hourly responses.
 URLs, dynamic identifiers, response bodies and exception messages are omitted.
 
 With MQTT enabled, the configurable root defaults to `weatherproxy`:
