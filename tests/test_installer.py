@@ -16,6 +16,185 @@ install_server = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(install_server)
 
 
+class ProxyHealthTests(unittest.TestCase):
+    def test_only_local_urls_are_eligible(self):
+        for url in ("http://[::1]:8090", "http://127.0.0.1:8090", "https://localhost/weather"):
+            config = {"weather.service": "weatherproxy", "weather.url": url + "/"}
+            with self.subTest(url=url):
+                self.assertEqual(install_server.local_proxy_url(config), url)
+
+    @mock.patch("http.client.HTTPConnection")
+    def test_health_checks_the_configured_endpoint_without_following_redirects(self, connection):
+        client = connection.return_value
+        response = client.getresponse.return_value
+        for code, body, expected in (
+            (200, b'{"status":"ok"}', True),
+            (200, b'{"status":"degraded"}', False),
+            (200, b'invalid', False),
+            (302, b'{"status":"ok"}', False),
+            (503, b'{"status":"ok"}', False),
+        ):
+            with self.subTest(code=code, body=body):
+                response.status = code
+                response.read.return_value = body
+                self.assertEqual(install_server.proxy_healthy("http://[::1]:9001/proxy"), expected)
+                connection.assert_called_with("::1", 9001, timeout=2)
+                client.request.assert_called_with("GET", "/proxy/api/v1/health")
+                client.close.assert_called()
+        client.request.side_effect = TimeoutError()
+        self.assertFalse(install_server.proxy_healthy("http://localhost:8090"))
+
+
+class NativeProxyUpdateTests(unittest.TestCase):
+    url = "http://127.0.0.1:8090"
+    directory = pathlib.Path("/srv/weatherproxy")
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.output = stack.enter_context(mock.patch("sys.stdout", new_callable=io.StringIO))
+        self.config = self.root / install_server.SERVER_CONFIG
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(
+            f'weather:\n  service: weatherproxy\n  url: "{self.url}"\n  token: private-value\n'
+        )
+        self.answers = {"existing_action": "update", "start_now": False}
+        for name, value in (
+            ("INSTALL_DIR", self.root),
+            ("INSTALLER_ANSWERS", self.answers),
+            ("NON_INTERACTIVE", False),
+            ("PRIVILEGE_PREFIX", ["sudo"]),
+        ):
+            stack.enter_context(mock.patch.object(install_server, name, value))
+        self.steps = mock.Mock()
+        for name in (
+            "validate_native_platform", "install_native_prerequisites", "ensure_system_user",
+            "copy_repo", "ensure_venv", "refresh_dependencies", "run",
+        ):
+            stub = stack.enter_context(mock.patch.object(install_server, name))
+            self.steps.attach_mock(stub, name)
+        self.systemctl = stack.enter_context(mock.patch("subprocess.run", return_value=self.unit()))
+        self.health = stack.enter_context(mock.patch.object(install_server, "proxy_healthy", return_value=True))
+        self.steps.attach_mock(self.health, "health")
+        self.input = stack.enter_context(mock.patch("builtins.input", return_value=""))
+
+    def unit(self, state="running", directory="/srv/weatherproxy"):
+        return subprocess.CompletedProcess([], 0, stdout=(
+            f"WorkingDirectory={directory}\nUser=weatherproxy\nActiveState=active\nSubState={state}\n"
+        ))
+
+    def install(self, dry_run=False):
+        install_server.install_systemd(REPO_ROOT, dry_run)
+        self.assertNotIn("private-value", self.output.getvalue())
+
+    def test_enter_updates_proxy_and_checks_health_before_calendar_changes(self):
+        self.install()
+        self.input.assert_called_once_with("Choose [both]: ")
+        self.assertEqual(self.steps.mock_calls[:5], [
+            mock.call.validate_native_platform(False),
+            mock.call.health(self.url),
+            mock.call.run([
+                "python3", str(REPO_ROOT / "bin/install_weather_proxy.py"), "--mode", "systemd",
+                "--install-dir", str(self.directory), "--config", str(self.directory / "weather-proxy.yaml"),
+                "--start",
+            ], sudo=True, dry_run=False),
+            mock.call.health(self.url),
+            mock.call.install_native_prerequisites(False),
+        ])
+        self.steps.copy_repo.assert_called_once()
+        self.assertEqual([call.args[0][2] for call in self.systemctl.call_args_list],
+                         ["weather-proxy-web", "weather-proxy-worker"] * 2)
+
+    def test_calendar_only_skips_proxy_update(self):
+        self.input.return_value = "2"
+        self.install()
+        self.health.assert_called_once()
+        self.steps.copy_repo.assert_called_once()
+        self.assertTrue(all(call.args[0][0] == "bin/install_service" for call in self.steps.run.call_args_list))
+
+    def test_proxy_only_never_touches_calendar(self):
+        self.input.return_value = "3"
+        self.answers["existing_action"] = "update_reconfigure"
+        with mock.patch.object(install_server, "collect_answers") as collect:
+            self.install()
+        collect.assert_not_called()
+        self.steps.install_native_prerequisites.assert_not_called()
+        self.steps.run.assert_called_once()
+        self.assertIn("--start", self.steps.run.call_args.args[0])
+
+    def test_remote_or_direct_provider_never_probed(self):
+        for url in ("http://remote:8090", "http://192.0.2.1:8090", "http://[2001:db8::1]:8090",
+                    "http://localhost:bad", "http://user:pass@localhost:8090"):
+            with self.subTest(url=url):
+                self.config.write_text(f"weather:\n  service: weatherproxy\n  url: {url}\n")
+                self.install()
+        self.config.write_text(f"weather:\n  service: openweathermapv4\n  url: {self.url}\n")
+        self.install()
+        self.input.assert_not_called()
+        self.systemctl.assert_not_called()
+        self.health.assert_not_called()
+
+    def test_inactive_missing_or_mismatched_services_skip_menu(self):
+        for results in (
+            [self.unit("dead")], [self.unit(), self.unit("failed")],
+            [self.unit(), self.unit(directory="/other")],
+            [subprocess.CompletedProcess([], 1)], [FileNotFoundError()],
+        ):
+            with self.subTest(results=results):
+                self.systemctl.side_effect = results
+                self.install()
+        self.input.assert_not_called()
+        self.health.assert_not_called()
+
+    def test_unhealthy_proxy_skips_menu_and_explicit_request_fails_closed(self):
+        self.health.return_value = False
+        self.install()
+        self.input.assert_not_called()
+        self.answers["update_components"] = "both"
+        with self.assertRaisesRegex(SystemExit, "no running local"):
+            self.install()
+        self.steps.copy_repo.assert_called_once()
+
+    def test_restart_timeout_blocks_calendar_update(self):
+        self.health.side_effect = [True, False]
+        with mock.patch("time.monotonic", side_effect=[0, 1, 61]), mock.patch("time.sleep"):
+            with self.assertRaisesRegex(SystemExit, "Calendar unchanged"):
+                self.install()
+        self.steps.install_native_prerequisites.assert_not_called()
+
+    def test_proxy_upgrade_failure_blocks_calendar_update(self):
+        self.steps.run.side_effect = subprocess.CalledProcessError(1, ["python3"])
+        with self.assertRaisesRegex(SystemExit, "Calendar unchanged"):
+            self.install()
+        self.steps.install_native_prerequisites.assert_not_called()
+
+    def test_unattended_updates_require_explicit_proxy_choice(self):
+        with mock.patch.object(install_server, "NON_INTERACTIVE", True):
+            self.install()
+            self.systemctl.assert_not_called()
+            self.answers["update_components"] = "weather-proxy"
+            self.install()
+        self.input.assert_not_called()
+        self.assertEqual(self.health.call_count, 2)
+        self.steps.copy_repo.assert_called_once()
+
+    def test_preview_discovers_proxy_but_never_installs_or_restarts(self):
+        self.input.return_value = "weather-proxy"
+        self.install(dry_run=True)
+        self.assertTrue(self.steps.run.call_args.kwargs["dry_run"])
+        self.assertIn("Would verify", self.output.getvalue())
+        self.health.assert_called_once()
+
+    def test_private_calendar_config_read_as_service_user(self):
+        with mock.patch.object(install_server, "read_simple_yaml", side_effect=PermissionError):
+            self.systemctl.return_value = subprocess.CompletedProcess([], 0, stdout=self.config.read_text())
+            self.assertEqual(install_server.read_native_config()["weather.url"], self.url)
+        command = self.systemctl.call_args.args[0]
+        self.assertEqual(command, ["sudo", "runuser", "-u", "inkplate", "--", "cat", str(self.config)])
+        self.assertNotIn("private-value", self.output.getvalue())
+
+
 class InstallerCopyTests(unittest.TestCase):
     def write_version_manifest(self, root):
         (root / ".version.json").write_text(

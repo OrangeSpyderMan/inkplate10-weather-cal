@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import getpass
+import http.client
 import ipaddress
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -87,7 +89,7 @@ def main() -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print intended actions without writing files or running commands",
+        help="probe existing services and preview actions without making changes",
     )
     parser.add_argument(
         "--mode",
@@ -113,7 +115,7 @@ def main() -> int:
     print("------------------------------------------")
     print("Press Ctrl-C at any time to cancel cleanly.")
     if args.dry_run:
-        print("Dry run: no files will be written and no commands will be run.")
+        print("Dry run: checking existing services without making changes.")
     print()
 
     mode = args.mode or answer_value("mode", None) or prompt_choice(
@@ -309,6 +311,126 @@ def ensure_compose_config_readable(
     os.chmod(config_path, 0o644)
 
 
+def local_proxy_url(config: dict[str, str]) -> str | None:
+    if config.get("weather.service") != "weatherproxy":
+        return None
+    url = config.get("weather.url", "")
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+            or parts.port == 0
+        ):
+            return None
+        if parts.hostname != "localhost" and not ipaddress.ip_address(parts.hostname).is_loopback:
+            return None
+    except ValueError:
+        return None
+    return url.rstrip("/")
+
+
+def running_proxy_directory() -> Path | None:
+    """Recognize the two running units installed by install_weather_proxy.py."""
+    directories = set()
+    for service in ("weather-proxy-web", "weather-proxy-worker"):
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", service, "--property=ActiveState,SubState,WorkingDirectory,User"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode:
+            return None
+        unit = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        directory = Path(unit.get("WorkingDirectory", ""))
+        if (
+            unit.get("ActiveState") != "active"
+            or unit.get("SubState") != "running"
+            or unit.get("User") != "weatherproxy"
+            or not directory.is_absolute()
+            or directory == Path("/")
+        ):
+            return None
+        directories.add(directory)
+    return directories.pop() if len(directories) == 1 else None
+
+
+def proxy_healthy(url: str) -> bool:
+    # Contact only the configured loopback endpoint, without proxies or redirects.
+    parts = urlsplit(url)
+    connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    client = connection(parts.hostname, parts.port, timeout=2)
+    try:
+        client.request("GET", parts.path + "/api/v1/health")
+        response = client.getresponse()
+        return response.status == 200 and json.loads(response.read(4096)) == {"status": "ok"}
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        client.close()
+
+
+def update_native_proxy(repo_root: Path, directory: Path, url: str, dry_run: bool) -> None:
+    command = [
+        "python3", str(repo_root / "bin/install_weather_proxy.py"),
+        "--mode", "systemd",
+        "--install-dir", str(directory),
+        "--config", str(directory / "weather-proxy.yaml"),
+        "--start",
+    ]
+    try:
+        run(command, sudo=True, dry_run=dry_run)
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit("ERROR: WeatherProxy update failed. Calendar unchanged.") from exc
+    if dry_run:
+        print("Would verify both WeatherProxy services and the local health endpoint.")
+        return
+
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if running_proxy_directory() == directory and proxy_healthy(url):
+            print("WeatherProxy web and worker are running. Health check passed.")
+            return
+        time.sleep(1)
+    raise SystemExit(
+        "ERROR: WeatherProxy did not become healthy. Calendar unchanged. "
+        "Check journalctl -u weather-proxy-web -u weather-proxy-worker."
+    )
+
+
+def native_update_components(repo_root: Path, config: dict[str, str], dry_run: bool) -> str:
+    requested = answer_value("update_components", None)
+    if requested == "calendar" or (NON_INTERACTIVE and requested is None):
+        return "calendar"
+    url = local_proxy_url(config)
+    directory = running_proxy_directory() if url else None
+    if not url or not directory or not proxy_healthy(url):
+        if requested not in (None, "calendar"):
+            raise SystemExit("ERROR: no running local WeatherProxy detected. No changes made.")
+        return "calendar"
+
+    print(f"Running local WeatherProxy detected in {directory}.")
+    choice = prompt_choice(
+        "Which components should be updated?",
+        [
+            ("both", "update and restart WeatherProxy first, then update the calendar"),
+            ("calendar", "update the calendar only"),
+            ("weather-proxy", "update and restart WeatherProxy only"),
+        ],
+        default="both",
+        key="update_components",
+    )
+    if choice != "calendar":
+        update_native_proxy(repo_root, directory, url, dry_run)
+    return choice
+
+
 def install_systemd(repo_root: Path, dry_run: bool) -> None:
     existing = [
         path
@@ -327,8 +449,12 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
         return
 
     validate_native_platform(dry_run)
-    current_config = read_simple_yaml(existing_config_path(INSTALL_DIR))
+    current_config = read_native_config()
     require_renderer_migration(current_config, action)
+
+    if action in ("update", "update_reconfigure"):
+        if native_update_components(repo_root, current_config, dry_run) == "weather-proxy":
+            return
 
     if action in ("fresh", "update", "update_reconfigure"):
         install_native_prerequisites(dry_run)
@@ -339,7 +465,7 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
 
     if action in ("fresh", "reconfigure", "update_reconfigure"):
         current_env = read_env_file(NATIVE_ENV_FILE)
-        current_config = read_simple_yaml(existing_config_path(INSTALL_DIR))
+        current_config = read_native_config()
         answers = collect_answers(
             current_env,
             current_config,
@@ -1289,12 +1415,32 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def read_native_config() -> dict[str, str]:
+    path = existing_config_path(INSTALL_DIR)
+    try:
+        return read_simple_yaml(path)
+    except PermissionError:
+        # The installed calendar YAML is normally 0600 and owned by inkplate.
+        if not PRIVILEGE_PREFIX:
+            raise
+        result = subprocess.run(
+            [*PRIVILEGE_PREFIX, "runuser", "-u", APP_USER, "--", "cat", str(path)],
+            stdout=subprocess.PIPE, text=True, check=True,
+        )
+        return parse_simple_yaml(result.stdout)
+
+
 def read_simple_yaml(path: Path) -> dict[str, str]:
+    try:
+        return parse_simple_yaml(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def parse_simple_yaml(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
-    if not path.exists():
-        return values
     stack: list[tuple[int, str]] = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in text.splitlines():
         if not raw.strip() or raw.lstrip().startswith("#") or raw.strip() == "---":
             continue
         indent = len(raw) - len(raw.lstrip(" "))
