@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import logging
 import random
 import time
 import uuid
@@ -56,7 +57,7 @@ class Worker:
         if status.get("next_at", 0) > now and not (force and status.get("retry_at", 0) <= now):
             return
         try:
-            with request_budget(lambda: self.guard(account)):
+            with request_budget(lambda: self.guard(account)) as last_request:
                 operation()
             status = {"next_at": self.clock() + interval, "last_success_at": iso(self.clock()),
                       "failures": 0, "retry_at": 0, "error": None}
@@ -66,10 +67,16 @@ class Worker:
             if isinstance(exc, RateLimited):
                 delay = max(delay, exc.retry_after)
                 self.store.put(f"cooldown/{account}", {"until": self.clock() + delay})
-            # Provider exception text can contain URLs, credentials or bodies.
-            # Operational status deliberately records only a safe category.
-            status.update(next_at=self.clock() + delay, retry_at=self.clock() + delay,
-                          failures=failures, error=type(exc).__name__)
+            # Never log exception text, URLs, credentials or response bodies.
+            failed_at = self.clock()
+            status.update(next_at=failed_at + delay, retry_at=failed_at + delay,
+                          failures=failures, error=type(exc).__name__,
+                          last_failure_at=iso(failed_at), last_request=last_request)
+            logging.getLogger(__name__).warning(
+                "job=%s provider=%s error=%s failures=%d last_request=%s retry_in=%.1fs",
+                key, self.config["accounts"][account]["provider"], status["error"],
+                failures, last_request, delay,
+            )
         self.store.put(f"jobs/{key}", status)
 
     def fetch_forecast(self, name, location):

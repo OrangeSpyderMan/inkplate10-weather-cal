@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import requests
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from weather.models import ForecastData
@@ -210,6 +212,34 @@ class ProxyTests(StorageTests):
         self.assertEqual(self.provider.fetch.call_count, count)
         self.assertEqual(self.client.get("/api/v1/locations/landry/weather").status_code, 200)
         self.assertNotIn("private-key", self.client.get("/api/v1/status").get_data(as_text=True))
+
+    def test_timeout_records_only_safe_last_request_and_clears_on_recovery(self):
+        def operation():
+            get("https://example.test/data/4.0/onecall/current?appid=private-key")
+            get("https://example.test/data/4.0/onecall/timeline/1day?appid=private-key")
+
+        with mock.patch("weather.http.requests.get", side_effect=[
+                mock.Mock(status_code=200), requests.ReadTimeout("private-key")]),                 mock.patch("weather.http.time.monotonic", side_effect=[1, 2, 3, 23]),                 self.assertLogs("weather_proxy.worker", "WARNING") as logs:
+            self.worker.job("forecast/landry", "owm", 900, operation)
+        job = self.client.get("/api/v1/status").json["jobs"]["jobs/forecast/landry"]["value"]
+        self.assertEqual(job["error"], "ReadTimeout")
+        self.assertEqual(job["last_failure_at"], iso(NOW))
+        self.assertEqual(job["last_request"], {
+            "endpoint": "/data/4.0/onecall/timeline/1day", "duration_ms": 20000})
+        self.assertIn("timeline/1day", logs.output[0])
+        self.assertNotIn("private-key", json.dumps([logs.output, job]))
+        self.now = job["retry_at"]
+        self.worker.job("forecast/landry", "owm", 900, lambda: None)
+        self.assertNotIn("last_request", self.store.get("jobs/forecast/landry")["value"])
+
+    def test_request_diagnostics_exclude_unknown_paths_and_location_keys(self):
+        with mock.patch("weather.http.requests.get", return_value=mock.Mock(status_code=503)):
+            with request_budget(lambda: None) as last:
+                get("https://example.test/forecasts/v1/daily/1day/private-location")
+                self.assertEqual(last["endpoint"], "/forecasts/v1/daily/1day/{location}")
+                self.assertEqual(last["status_code"], 503)
+                get("https://example.test/private-path")
+                self.assertEqual(last["endpoint"], "unknown")
 
     def test_shared_account_cooldown_and_budget(self):
         self.config["accounts"]["owm"]["requests_per_hour"] = 1

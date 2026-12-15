@@ -267,6 +267,14 @@ versus an observation. A stopped worker cannot make old HTTP readings look live.
 Revisions advance on state changes, including freshness transitions, rather than
 on each client read. A forecast outage does not block observation publication.
 
+For failed jobs, inspect `/api/v1/status` and the worker log. Each failure logs
+the job, provider, exception category, consecutive count, retry delay and last
+HTTP request. The job retains `last_failure_at` and `last_request` until success.
+Request details include a fixed endpoint label, duration in milliseconds and
+HTTP status if received. An empty object means no request was sent for that
+step. A successful response may still be followed by a validation error.
+URLs, dynamic identifiers, response bodies and exception messages are omitted.
+
 With MQTT enabled, the configurable root defaults to `weatherproxy`:
 
 ```text

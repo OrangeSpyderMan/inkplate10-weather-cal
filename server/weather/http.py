@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import math
+import time
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -10,6 +12,27 @@ import requests
 
 
 _budget = ContextVar("weather_request_budget", default=None)
+
+
+# Only fixed route names may enter diagnostics. Pagination URLs and dynamic
+# path components can contain credentials or identify a station/location.
+_ENDPOINTS = {
+    "/geo/1.0/direct", "/data/3.0/onecall", "/data/4.0/onecall/current",
+    "/data/4.0/onecall/timeline/1day", "/data/4.0/onecall/timeline/1h",
+    "/locations/v1/search", "/locations/v1/cities/geoposition/search",
+    "/api/getstationsdata", "/oauth2/token", "/webhooks/v1/",
+}
+
+
+def _endpoint(url):
+    path = urlsplit(url).path
+    if path in _ENDPOINTS:
+        return path
+    for prefix in ("/forecasts/v1/daily/1day/", "/forecasts/v1/hourly/12hour/",
+                   "/currentconditions/v1/"):
+        if path.startswith(prefix):
+            return prefix + "{location}"
+    return "unknown"
 
 
 class RateLimited(ValueError):
@@ -20,18 +43,29 @@ class RateLimited(ValueError):
 
 @contextmanager
 def request_budget(guard):
-    token = _budget.set(guard)
+    last_request = {}
+    token = _budget.set((guard, last_request))
     try:
-        yield
+        yield last_request
     finally:
         _budget.reset(token)
 
 
 def request(method, *args, **kwargs):
-    guard = _budget.get()
-    if guard:
+    budget = _budget.get()
+    if budget is None:
+        response = getattr(requests, method)(*args, **kwargs)
+    else:
+        guard, last_request = budget
+        last_request.clear()
         guard()
-    response = getattr(requests, method)(*args, **kwargs)
+        last_request["endpoint"] = _endpoint(args[0] if args else kwargs["url"])
+        started = time.monotonic()
+        try:
+            response = getattr(requests, method)(*args, **kwargs)
+            last_request["status_code"] = response.status_code
+        finally:
+            last_request["duration_ms"] = round((time.monotonic() - started) * 1000)
     if response.status_code == 429:
         retry = response.headers.get("Retry-After", "60")
         try:
