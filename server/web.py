@@ -46,6 +46,36 @@ def create_app(
     return app
 
 
+def _producer_problem(store):
+    try:
+        status = store.read_status()
+    except FileNotFoundError:
+        # Legacy artifact-only deployments have no producer status file.
+        return None
+    except (OSError, ValueError):
+        return "invalid_status"
+
+    try:
+        producer = status["producer"]
+        state = producer["state"]
+        if state == "completed":
+            return None  # One-shot runs have no scheduled refresh.
+        if state not in ("ready", "refreshing"):
+            return "degraded" if state == "degraded" else "not_ready"
+        if not producer.get("last_success_at"):
+            return "not_ready"
+        success = datetime.fromisoformat(producer["last_success_at"])
+        failure = producer.get("last_failure_at")
+        if failure and datetime.fromisoformat(failure) > success:
+            return "degraded"  # A retry in progress has not recovered yet.
+        age = (datetime.now(timezone.utc) - success).total_seconds()
+        if age > 2 * producer["refresh_interval_seconds"] + 120:
+            return "overdue"
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return "invalid_status"
+    return None
+
+
 def register_routes(app):
     def proxy_response(path):
         url = os.environ.get("WEATHER_PROXY_URL")
@@ -90,18 +120,17 @@ def register_routes(app):
         snapshot_exists = store.snapshot_path.is_file()
         output_status = store.output_status(_profiles(app))
         cycle_complete = all(output_status.values())
-        status = (
-            "ready"
-            if snapshot_exists and cycle_complete
-            else "not_ready"
-        )
+        problem = _producer_problem(store)
+        ready = snapshot_exists and cycle_complete and problem is None
         response = {
-            "status": status,
+            "status": "ready" if ready else "not_ready",
             "snapshot": snapshot_exists,
             "outputs": output_status,
             "producer_cycle_complete": cycle_complete,
         }
-        return jsonify(response), 200 if status == "ready" else 503
+        if problem:
+            response["producer_problem"] = problem
+        return jsonify(response), 200 if ready else 503
 
     @app.get("/api/v1/weather")
     def weather():

@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import pathlib
 import sys
@@ -349,7 +350,7 @@ class WebAppTests(unittest.TestCase):
         legacy.close()
         pwa.close()
 
-    def test_ready_requires_snapshot_and_named_output(self):
+    def write_complete_artifacts(self):
         ArtifactStore.write_json(
             self.store.snapshot_path,
             {"schema_version": "2.0"},
@@ -371,7 +372,35 @@ class WebAppTests(unittest.TestCase):
             "2026-06-08T08:46:24+00:00"
         )
         self.store.write_ready(snapshot, self.profiles)
+        return output_path
 
+    def test_ready_checks_producer_even_when_artifacts_are_complete(self):
+        self.write_complete_artifacts()
+        now = dt.datetime.now(dt.timezone.utc)
+        old = (now - dt.timedelta(hours=2)).isoformat()
+        for state, success, failure, problem in [
+            ("starting", None, None, "not_ready"),
+            ("degraded", now.isoformat(), None, "degraded"),
+            ("refreshing", old, now.isoformat(), "degraded"),
+            ("refreshing", now.isoformat(), old, None),
+            ("ready", old, None, "overdue"),
+            ("ready", now.isoformat(), old, None),
+            ("completed", old, None, None),
+            ("ready", "invalid", None, "invalid_status"),
+        ]:
+            with self.subTest(state=state, problem=problem):
+                self.store.write_status({"producer": {
+                    "state": state, "last_success_at": success, "last_failure_at": failure,
+                    "refresh_interval_seconds": 900,
+                }})
+                response = self.client.get("/api/v1/ready")
+                self.assertEqual(response.status_code, 503 if problem else 200)
+                self.assertEqual(response.json.get("producer_problem"), problem)
+                self.assertTrue(response.json["producer_cycle_complete"])
+                self.assertEqual(self.client.get("/api/v1/health").status_code, 200)
+
+    def test_ready_requires_snapshot_and_named_output(self):
+        output_path = self.write_complete_artifacts()
         response = self.client.get("/api/v1/ready")
 
         self.assertEqual(response.status_code, 200)

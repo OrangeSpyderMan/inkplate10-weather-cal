@@ -439,6 +439,14 @@ markers created before hashes were added are upgraded in place when their
 recorded file signatures still match, so deployment does not require an
 immediate successful weather-provider request.
 
+When producer status is available, readiness also requires a healthy producer.
+A degraded cycle, including retries in progress, returns `503` with
+`producer_problem` even if the last files remain valid and downloadable.
+An always-on producer is overdue after two refresh intervals plus 120 seconds
+without a successful cycle. Completed one-shot runs have no expiry. Legacy
+deployments without a status file retain the file checks alone. Use
+`/api/v1/health` for web process liveness and `/api/v1/status` for diagnostics.
+
 The per-output status endpoint returns the completed output's SHA-256 and
 generation time. Firmware can compare that hash with its retained value and
 avoid downloading and driving an unchanged image to the e-paper panel.
