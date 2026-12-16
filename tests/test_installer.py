@@ -67,10 +67,11 @@ class NativeProxyUpdateTests(unittest.TestCase):
             ("PRIVILEGE_PREFIX", ["sudo"]),
         ):
             stack.enter_context(mock.patch.object(install_server, name, value))
+        stack.enter_context(mock.patch.object(install_server, "protect_native_directories"))
         self.steps = mock.Mock()
         for name in (
             "validate_native_platform", "install_native_prerequisites", "ensure_system_user",
-            "copy_repo", "ensure_venv", "refresh_dependencies", "run",
+            "copy_repo", "ensure_venv", "refresh_dependencies", "prepare_native_roles", "run",
         ):
             stub = stack.enter_context(mock.patch.object(install_server, name))
             self.steps.attach_mock(stub, name)
@@ -111,7 +112,7 @@ class NativeProxyUpdateTests(unittest.TestCase):
         self.install()
         self.health.assert_called_once()
         self.steps.copy_repo.assert_called_once()
-        self.assertTrue(all(call.args[0][0] == "bin/install_service" for call in self.steps.run.call_args_list))
+        self.assertTrue(all(call.args[0][0] in ("ln", "mv", "bin/install_service") for call in self.steps.run.call_args_list))
 
     def test_proxy_only_never_touches_calendar(self):
         self.input.return_value = "3"
@@ -130,7 +131,9 @@ class NativeProxyUpdateTests(unittest.TestCase):
                 self.config.write_text(f"weather:\n  service: weatherproxy\n  url: {url}\n")
                 self.install()
         self.config.write_text(f"weather:\n  service: openweathermapv4\n  url: {self.url}\n")
-        self.install()
+        with mock.patch.object(install_server, "setup_proxy") as migrate:
+            self.install()
+            migrate.assert_called_once()
         self.input.assert_not_called()
         self.systemctl.assert_not_called()
         self.health.assert_not_called()
@@ -928,18 +931,9 @@ class InstallerCopyTests(unittest.TestCase):
                 for value in run.call_args_list[0].args[0]
             ),
         )
-        self.assertEqual(
-            run.call_args_list[1].args[0],
-            [
-                "/srv/inkplate/inkplate_venv/bin/python",
-                "-m",
-                "pip",
-                "uninstall",
-                "-y",
-                "airium",
-                "selenium",
-            ],
-        )
+        run.assert_called_once()
+        self.assertTrue(run.call_args.args[0][0].startswith("/opt/inkplate/releases/"))
+
     def test_rendered_config_uses_refresh_minutes(self):
         answers = {
             "host": "192.0.2.10",
@@ -1010,7 +1004,8 @@ class InstallerCopyTests(unittest.TestCase):
 
         config = install_server.render_config(answers, mode="podman")
 
-        self.assertIn("    token_file: data/netatmo-token.json", config)
+        self.assertNotIn("netatmo", config)
+        self.assertIn("http://weather-proxy:8090", config)
         self.assertIn("    broker: host.containers.internal", config)
 
     def test_legacy_refresh_hours_are_converted_for_reconfiguration(self):
