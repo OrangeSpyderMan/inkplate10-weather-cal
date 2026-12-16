@@ -16,8 +16,8 @@ class ProducerConfigTests(unittest.TestCase):
             {
                 "server": {},
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -36,41 +36,20 @@ class ProducerConfigTests(unittest.TestCase):
         self.assertEqual(settings.forecast_slice_hours, 3)
         self.assertEqual(settings.forecast_lead_minutes, 15)
         self.assertEqual(settings.location, "Landry, FR")
-        self.assertEqual(settings.realtime_config, {})
+        self.assertFalse(hasattr(settings, "weather_api_key"))
         self.assertEqual(settings.mqtt_weather_config, {})
 
-    def test_legacy_current_temperature_config_remains_accepted(self):
-        legacy_config = {
-            "source": "netatmo",
-            "netatmo": {
-                "client_id": "id",
-            },
-        }
-        settings = ProducerConfig.from_config(
-            {
-                "server": {},
-                "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
-                },
-                "google": {
-                    "apikey": "google-key",
-                    "staticmaps_mapid": "map-id",
-                },
-                "location": "Landry, FR",
-                "current_temperature": legacy_config,
-            }
-        )
-
-        self.assertEqual(settings.realtime_config, legacy_config)
+    def test_direct_provider_requires_migration(self):
+        with self.assertRaisesRegex(ConfigurationError, "migration"):
+            ProducerConfig.from_config({"weather": {"service": "openweathermapv3"}})
 
     def test_passes_shared_mqtt_instance_id_to_weather_publisher(self):
         settings = ProducerConfig.from_config(
             {
                 "server": {},
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -101,8 +80,8 @@ class ProducerConfigTests(unittest.TestCase):
                     "refreshhours": 0,
                 },
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -123,8 +102,8 @@ class ProducerConfigTests(unittest.TestCase):
                     "refreshminutes": 15,
                 },
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -143,8 +122,8 @@ class ProducerConfigTests(unittest.TestCase):
             {
                 "server": {},
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                     "forecastslicehours": 2,
                     "forecastleadminutes": 30,
                 },
@@ -168,8 +147,8 @@ class ProducerConfigTests(unittest.TestCase):
                 {
                     "server": {},
                     "weather": {
-                        "service": "openweathermapv3",
-                        "apikey": "weather-key",
+                        "service": "weatherproxy",
+                        "url": "http://proxy", "location": "landry",
                         "forecastslicehours": 0,
                     },
                     "google": {
@@ -185,8 +164,8 @@ class ProducerConfigTests(unittest.TestCase):
             {
                 "server": {},
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                     "num_hourly_forecasts": 13,
                 },
                 "google": {
@@ -208,8 +187,8 @@ class ProducerConfigTests(unittest.TestCase):
                 {
                     "server": {},
                     "weather": {
-                        "service": "openweathermapv3",
-                        "apikey": "weather-key",
+                        "service": "weatherproxy",
+                        "url": "http://proxy", "location": "landry",
                         "forecastleadminutes": -1,
                     },
                     "google": {
@@ -228,8 +207,8 @@ class ProducerConfigTests(unittest.TestCase):
                     "refreshhours": 0.3,
                 },
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -251,8 +230,8 @@ class ProducerConfigTests(unittest.TestCase):
                     "refreshhours": 3,
                 },
                 "weather": {
-                    "service": "openweathermapv3",
-                    "apikey": "weather-key",
+                    "service": "weatherproxy",
+                    "url": "http://proxy", "location": "landry",
                 },
                 "google": {
                     "apikey": "google-key",
@@ -276,8 +255,8 @@ class ProducerConfigTests(unittest.TestCase):
                         "refreshhours": 0,
                     },
                     "weather": {
-                        "service": "openweathermapv3",
-                        "apikey": "weather-key",
+                        "service": "weatherproxy",
+                        "url": "http://proxy", "location": "landry",
                     },
                     "google": {
                         "apikey": "google-key",
@@ -299,8 +278,8 @@ class ProducerConfigTests(unittest.TestCase):
                         "refreshhours": -1,
                     },
                     "weather": {
-                        "service": "openweathermapv3",
-                        "apikey": "weather-key",
+                        "service": "weatherproxy",
+                        "url": "http://proxy", "location": "landry",
                     },
                     "google": {
                         "apikey": "google-key",

@@ -161,26 +161,17 @@ class ProducerTests(unittest.TestCase):
             {"layout": "compact"},
         )
 
-    def test_realtime_failure_preserves_forecast_conditions(self):
-        daily_summary = CurrentConditions(
-            temperature=Temperature(
-                unit="\N{DEGREE SIGN}C",
-                value=10,
-                minimum=5,
-                maximum=15,
-            )
-        )
-        realtime = mock.Mock()
-        realtime.get_current_conditions.side_effect = RuntimeError("offline")
-
-        result = server.apply_current_conditions(daily_summary, realtime)
-
-        self.assertIs(result, daily_summary)
-        self.assertEqual(result.temperature.value, 10)
-        server.log.warning.assert_called_once_with(
-            "Realtime conditions unavailable; using forecast conditions: %s",
-            mock.ANY,
-        )
+    def test_map_failure_and_recovery(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch("server.GoogleAPIService") as google:
+            resolver = server.CalendarMap(mock.Mock(static_maps_id="style"), pathlib.Path(root))
+            metadata = {"latitude": 45, "longitude": 6}
+            google.return_value.save_static_map.side_effect = OSError()
+            self.assertIsNone(resolver.resolve(metadata))
+            self.assertIsNone(resolver.resolve(metadata))
+            google.return_value.save_static_map.assert_called_once()
+            resolver.retry_after = 0
+            google.return_value.save_static_map.side_effect = None
+            self.assertEqual(resolver.resolve(metadata).suffix, ".png")
 
     @mock.patch("server.render_outputs")
     @mock.patch("server.publish_weather_snapshot")
@@ -220,9 +211,7 @@ class ProducerTests(unittest.TestCase):
             render_outputs.side_effect = render
 
             success = server.produce_artifacts(
-                mock.Mock(),
-                None,
-                "test",
+                mock.Mock(num_hours=6),
                 True,
                 mock.Mock(),
                 "map.png",
@@ -280,9 +269,7 @@ class ProducerTests(unittest.TestCase):
             status = mock.Mock()
 
             success = server.produce_artifacts(
-                mock.Mock(),
-                None,
-                "test",
+                mock.Mock(num_hours=6),
                 True,
                 mock.Mock(),
                 "map.png",

@@ -3,7 +3,7 @@ import math
 
 from output_profiles import load_output_profiles
 from utils import get_prop, get_prop_by_keys
-from weather.providers import ConfigurationError
+from weather.service import ProviderConfigurationError as ConfigurationError
 
 
 @dataclass(frozen=True)
@@ -12,8 +12,6 @@ class ProducerConfig:
     always_on: bool
     refresh_seconds: int
     refresh_source: str
-    weather_service: str
-    weather_api_key: str
     weather_metric: bool
     hourly_forecasts: int
     forecast_slice_hours: int
@@ -21,7 +19,6 @@ class ProducerConfig:
     location: str
     google_api_key: str
     static_maps_id: str
-    realtime_config: dict
     mqtt_weather_config: dict
     output_profiles: dict
     default_output_profile: str
@@ -94,8 +91,12 @@ class ProducerConfig:
         if mqtt_config.get("instance_id") is not None:
             mqtt_weather_config["instance_id"] = mqtt_config["instance_id"]
         output_profiles, default_output_profile = load_output_profiles(config)
-        proxy_mode = config.get("weather", {}).get("service") == "weatherproxy"
-        if proxy_mode and (realtime_config or {}).get("source", "weather") != "weather":
+        weather = config.get("weather") or {}
+        if weather.get("service") != "weatherproxy":
+            raise ConfigurationError("Direct providers require migration. Run bin/install_server before upgrading.")
+        if not weather.get("url") or not weather.get("location"):
+            raise ConfigurationError("WeatherProxy requires weather.url and weather.location")
+        if (realtime_config or {}).get("source", "weather") != "weather":
             raise ConfigurationError("WeatherProxy mode cannot use a second current-conditions overlay")
 
         return cls(
@@ -105,23 +106,6 @@ class ProducerConfig:
             always_on=always_on,
             refresh_seconds=refresh_seconds,
             refresh_source=refresh_key,
-            weather_service=str(
-                get_prop_by_keys(
-                    config,
-                    "weather",
-                    "service",
-                    required=True,
-                )
-            ),
-            weather_api_key=str(
-                get_prop_by_keys(
-                    config,
-                    "weather",
-                    "apikey",
-                    default="" if proxy_mode else None,
-                    required=not proxy_mode,
-                )
-            ),
             weather_metric=bool(
                 get_prop_by_keys(
                     config,
@@ -135,7 +119,7 @@ class ProducerConfig:
             forecast_slice_hours=forecast_slice_hours,
             forecast_lead_minutes=forecast_lead_minutes,
             location=str(
-                get_prop(config, "location", required=True)
+                get_prop(config, "location", default=weather["location"], required=False)
             ).strip(),
             google_api_key=str(
                 get_prop_by_keys(
@@ -153,7 +137,6 @@ class ProducerConfig:
                     required=True,
                 )
             ),
-            realtime_config=realtime_config or {},
             mqtt_weather_config=mqtt_weather_config,
             output_profiles=output_profiles,
             default_output_profile=default_output_profile,

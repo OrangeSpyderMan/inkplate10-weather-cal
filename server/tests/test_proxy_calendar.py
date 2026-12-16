@@ -15,7 +15,6 @@ from output_profiles import load_output_profiles
 from producer_config import ProducerConfig
 from server_status import ServerStatus
 from weather.weatherproxy.weatherproxy import WeatherProxyService
-from weather.providers import build_forecast_provider
 from web import create_app
 
 
@@ -26,9 +25,8 @@ class CalendarProxyTests(unittest.TestCase):
 
     def test_proxy_config_needs_no_upstream_weather_key(self):
         settings = ProducerConfig.from_config(self.config())
-        self.assertEqual(settings.weather_api_key, "")
-        adapter = build_forecast_provider(settings.weather_service, apikey=settings.weather_api_key,
-                                         location=settings.location, proxy_config=settings.weather_proxy_config)
+        self.assertFalse(hasattr(settings, "weather_api_key"))
+        adapter = WeatherProxyService(**settings.weather_proxy_config)
         self.assertEqual(adapter.location, "landry")
         self.assertEqual(adapter.url, "http://proxy:8090")
 
@@ -72,7 +70,7 @@ class CalendarProxyTests(unittest.TestCase):
             client = create_app(data_dir=root).test_client()
             def produce():
                 return server.produce_artifacts(
-                    adapter, None, "weatherproxy", True, publisher, "missing-map.png",
+                    adapter, True, publisher, "missing-map.png",
                     profiles, server.build_output_renderers(profiles), store,
                     status=status, next_refresh_seconds=900,
                 )
@@ -113,14 +111,14 @@ class CalendarProxyTests(unittest.TestCase):
         with mock.patch.object(adapter, "_get", return_value=data):
             for available in (False, True):
                 data["forecast"] = {"available": available, "stale": not available}
-                snapshot = server.build_weather_snapshot(adapter, None, "weatherproxy", True)
+                snapshot = server.build_weather_snapshot(adapter, True)
                 self.assertEqual(snapshot.daily_summary, {})
                 self.assertIsNotNone(snapshot.forecast_error)
             data["forecast"]["stale"] = True
             for key, invalid in (("schema_version", "1.0"), ("location", {"id": "other"}),
                                  ("units", "imperial"), ("forecast", {})):
                 with mock.patch.dict(data, {key: invalid}), self.assertRaises(ValueError):
-                    server.build_weather_snapshot(adapter, None, "weatherproxy", True)
+                    server.build_weather_snapshot(adapter, True)
 
     def test_browser_forwarding_uses_private_token_and_conditional_headers(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {

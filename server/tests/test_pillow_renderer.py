@@ -66,6 +66,12 @@ class PillowCalendarRendererTests(unittest.TestCase):
                     (94, 318), expected_value, "mm/h", live=expected_live,
                 )
 
+    def test_intentionally_hidden_forecast_skips_unavailable_label(self):
+        canvas = CalendarCanvas(825, 1200)
+        with patch.object(canvas, "_forecast") as forecast:
+            canvas.render({}, [], None, pathlib.Path("missing-map.png"), show_forecast=False)
+            forecast.assert_not_called()
+
     def test_empty_forecast_has_an_explicit_label(self):
         canvas = CalendarCanvas(825, 1200, supersample=1)
         with patch.object(canvas, "_text", wraps=canvas._text) as text:

@@ -22,6 +22,7 @@ class WeatherSnapshot:
             daily_summary,
             hourly_forecasts,
         )
+        self.show_forecast = True
         self.forecast_error = forecast_error
         self.weather_source = weather_source
         self.metric = metric

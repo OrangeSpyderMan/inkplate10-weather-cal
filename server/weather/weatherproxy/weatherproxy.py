@@ -95,7 +95,10 @@ class WeatherProxyService:
         # Older proxies could mark an overlay stale without removing its value.
         metadata = data.get("measurement_metadata", {})
         current = {key: value for key, value in data["current"].items()
-                   if not metadata.get(key, {}).get("stale")}
+                   if not (metadata.get(key, {}).get("kind") == "observation"
+                           and metadata[key].get("stale"))}
+        if "temperature" not in current and "temperature" in data["current"]:
+            raise ForecastUnavailable("WeatherProxy station expired", fresh_observations(data))
         return ForecastData.from_dicts(current, hourly).validate()
 
 
