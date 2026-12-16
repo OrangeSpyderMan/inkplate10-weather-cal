@@ -9,7 +9,7 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${WEATHER_PROXY_PORT:-8090}:8090"
+      - "127.0.0.1:${WEATHER_PROXY_PORT:-8090}:8090"
     environment:
       WEATHER_API_KEY: ${WEATHER_API_KEY:-}
       WEATHER_PROXY_TOKEN: ${WEATHER_PROXY_TOKEN:-}
@@ -21,7 +21,7 @@ services:
       - ./weather-proxy.yaml:/config/weather-proxy.yaml:ro
       - weather-proxy-data:/data
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/v1/health', timeout=5)"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/v1/ready', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -40,7 +40,7 @@ class ProxyInstallerTests(unittest.TestCase):
         service = config["services"]["weather-proxy"]
         self.assertEqual(service["user"], "1000:1000")
         self.assertEqual(service["userns_mode"], "keep-id")
-        self.assertEqual(service["ports"], ["8091:8090"])
+        self.assertEqual(service["ports"], ["127.0.0.1:8091:8090"])
         self.assertIn("/srv/proxy/data:/data:rw,Z", service["volumes"])
         self.assertNotIn("environment", service)
 

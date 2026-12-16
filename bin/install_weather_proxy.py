@@ -94,11 +94,11 @@ WantedBy=multi-user.target
 """
 
 
-def compose_config(directory, image, port, build=False, mode="docker"):
+def compose_config(directory, image, port, build=False, mode="docker", bind="127.0.0.1"):
     # JSON is a YAML subset, and avoids introducing a bootstrap PyYAML dependency.
     service = {
         "image": image, "init": True, "restart": "unless-stopped",
-        "ports": [f"{port}:8090"],
+        "ports": [f"{bind}:{port}:8090"],
         "user": f"{os.getuid() or 10001}:{os.getgid() or 10001}",
         "volumes": [f"{directory}:/config:ro", f"{directory / 'data'}:/data:rw"],
         "healthcheck": {"test": ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/v1/health', timeout=5)"],
@@ -123,6 +123,7 @@ def main(argv=None):
     parser.add_argument("--install-dir", type=Path)
     parser.add_argument("--image", default="ghcr.io/orangespyderman/weatherproxy:next")
     parser.add_argument("--port", type=int, default=8090)
+    parser.add_argument("--bind", default="127.0.0.1", help="Published Compose host address")
     parser.add_argument("--build", action="store_true", help="Build the checkout instead of pulling a published image")
     parser.add_argument("--replace-config", action="store_true", help="Explicitly replace existing config/secrets (backups retained)")
     parser.add_argument("--start", action="store_true", help="Start or restart after configuration")
@@ -178,6 +179,8 @@ def main(argv=None):
                 timezone_name=args.timezone, proxy_url=args.proxy_url, location_id=args.location_id,
                 env_path=args.env_file, netatmo_user_id=args.netatmo_user_id,
                 netatmo_device_id=args.netatmo_device_id, token_path=args.token_file, mqtt_broker=args.mqtt_broker)
+            if args.mode == "systemd":
+                plan["proxy"]["server"]["host"] = "127.0.0.1"
             write_plan(plan, migration_directory, args.dry_run)
         except ValueError as exc:
             parser.error(str(exc))
@@ -296,7 +299,10 @@ def main(argv=None):
             run(["podman", "save", "--format", "oci-archive", "--output", directory / "weather-proxy.oci.tar", image])
             write_file(directory / "mounts.json", json.dumps({"image": image, "config": "/config", "data": "/data", "uid": 10001, "port": 8090}, indent=2), args.dry_run)
         else:
-            compose = compose_config(directory, image, args.port, args.build, args.mode)
+            from ipaddress import ip_address
+            address = ip_address(args.bind)
+            bind = f"[{address}]" if address.version == 6 else str(address)
+            compose = compose_config(directory, image, args.port, args.build, args.mode, bind)
             write_file(directory / "compose.yaml", json.dumps(compose, indent=2), args.dry_run, 0o644)
             # Bind data under the matching runtime UID; no world-readable secrets.
             if not args.dry_run:

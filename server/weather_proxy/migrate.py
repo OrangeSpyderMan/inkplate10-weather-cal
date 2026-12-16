@@ -75,6 +75,8 @@ def build_plan(calendar_path, *, latitude, longitude, timezone_name, proxy_url,
     calendar_server = path.parent.parent if path.parent.name == "config" else path.parent
     server = raw.get("server", {})
     refresh = float(server.get("refreshminutes", float(server.get("refreshhours", 3)) * 60))
+    if refresh == 0 and not server.get("alwayson", False):
+        refresh = 180
     if not math.isfinite(refresh) or refresh <= 0:
         raise ValueError("Migration requires a positive calendar refresh interval")
     count = int(weather.get("num_hourly_forecasts", 6))
@@ -226,7 +228,7 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
     url = (verify_url or metadata["proxy_url"]).rstrip("/")
     response = requests.get(f"{url}/api/v1/locations/{quote(metadata['location_id'], safe='')}/weather",
                             params={"units": "metric" if candidate["weather"].get("metric", True) else "imperial"},
-                            headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=20)
+                            headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=20, allow_redirects=False)
     try:
         if response.status_code != 200:
             error = ProxyNotReady if response.status_code in (502, 503, 504) else ValueError
