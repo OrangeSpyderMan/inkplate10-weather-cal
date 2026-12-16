@@ -27,6 +27,7 @@ def main():
         (stage / "pyproject.toml").write_text(text)
         (stage / "README.md").write_text((root / "docs/weather-proxy.md").read_text())
         shutil.copy2(root / "LICENSE", stage / "LICENSE")
+        shutil.copy2(root / "proxy-constraints.txt", stage)
         for package in ("weather", "weather_proxy"):
             shutil.copytree(root / "server" / package, stage / "server" / package,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -42,7 +43,7 @@ def main():
             shutil.copy2(root / relative, destination)
         bundle_name = f"weatherproxy-deployment-{version}"
         with tarfile.open(args.outdir.resolve() / f"{bundle_name}.tar.gz", "w:gz") as archive:
-            for relative in ("pyproject.toml", "README.md", "LICENSE", "bin", "docs", "Dockerfile.weatherproxy",
+            for relative in ("pyproject.toml", "proxy-constraints.txt", "README.md", "LICENSE", "bin", "docs", "Dockerfile.weatherproxy",
                              "docker-compose.weatherproxy.yml", "weather-proxy.example.yaml", "server/weather",
                              "server/weather_proxy", "server/output_profiles.py", "server/build_version.py"):
                 archive.add(stage / relative, arcname=f"{bundle_name}/{relative}")
