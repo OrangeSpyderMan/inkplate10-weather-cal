@@ -89,6 +89,10 @@ jobs:
           "$RUNNER_TEMP/proxy-venv/bin/weather-proxy" --help
           cd /tmp
           "$RUNNER_TEMP/proxy-venv/bin/python" -c 'from weather.accuweather.accuweather import AccuweatherService; from weather_proxy.api import create_app; import importlib.resources as r; assert r.files("weather.openweathermapv3").joinpath("icon-map.json").is_file()'
+      - name: Verify native cache migration with separate worker and web identities
+        run: |
+          command -v setfacl || sudo apt-get install -y acl
+          WEATHERPROXY_TEST_ACL=1 "$RUNNER_TEMP/proxy-venv/bin/python" -m unittest discover -s server/tests -p test_weather_proxy_permissions.py -v
       - name: Upload Python distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
