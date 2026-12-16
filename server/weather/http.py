@@ -42,9 +42,10 @@ class RateLimited(ValueError):
 
 
 @contextmanager
-def request_budget(guard):
+def request_budget(guard, seconds=None):
     attempts = []
-    token = _budget.set((guard, attempts))
+    deadline = None if seconds is None else time.monotonic() + seconds
+    token = _budget.set((guard, attempts, deadline))
     try:
         yield attempts
     finally:
@@ -56,11 +57,16 @@ def request(method, *args, **kwargs):
     if budget is None:
         response = getattr(requests, method)(*args, **kwargs)
     else:
-        guard, attempts = budget
+        guard, attempts, deadline = budget
+        started = time.monotonic()
+        if deadline is not None:
+            remaining = deadline - started
+            if remaining <= 0:
+                raise requests.Timeout("Provider job deadline exceeded")
+            kwargs["timeout"] = min(remaining, kwargs.get("timeout", remaining))
         guard()
         attempt = {"endpoint": _endpoint(args[0] if args else kwargs["url"])}
         attempts.append(attempt)
-        started = time.monotonic()
         try:
             response = getattr(requests, method)(*args, **kwargs)
             attempt["status_code"] = response.status_code

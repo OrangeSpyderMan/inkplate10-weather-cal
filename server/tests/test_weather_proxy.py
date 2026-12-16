@@ -221,7 +221,7 @@ class ProxyTests(StorageTests):
         responses = [mock.Mock(status_code=200), requests.ReadTimeout("private-key")]
         with (
             mock.patch("weather.http.requests.get", side_effect=responses),
-            mock.patch("weather.http.time.monotonic", side_effect=[1, 2, 3, 23]),
+            mock.patch("weather.http.time.monotonic", side_effect=[0, 1, 2, 3, 23]),
             self.assertLogs("weather_proxy.worker", "WARNING") as logs,
         ):
             self.worker.job("forecast/landry", "owm", 900, operation)
@@ -282,6 +282,25 @@ class ProxyTests(StorageTests):
         with self.assertRaises(RateLimited) as caught:
             self.worker.guard("owm")
         self.assertEqual(caught.exception.retry_after, 7200)
+
+    def test_short_window_denial_does_not_spend_long_window(self):
+        self.config["accounts"]["owm"].update(requests_per_hour=2, requests_per_10_seconds=1)
+        self.worker.guard("owm")
+        self.now += 1
+        self.worker.job("a", "owm", 60, lambda: self.worker.guard("owm"))
+        self.assertEqual(self.store.get("jobs/a")["value"]["retry_at"], NOW + 10)
+        self.assertIsNone(self.store.get("cooldown/owm"))
+        self.now += 10
+        self.worker.guard("owm")
+        self.store.put("cooldown/owm", {"until": self.now + 3})
+        self.worker.job("b", "owm", 60, lambda: self.worker.guard("owm"))
+        self.assertEqual(self.store.get("cooldown/owm")["revision"], 1)
+
+    def test_expired_job_does_not_charge_a_request(self):
+        with mock.patch("weather.http.time.monotonic", side_effect=[0, 61]):
+            with request_budget(lambda: self.fail("charged"), seconds=60):
+                with self.assertRaises(requests.Timeout):
+                    get("https://example.test/")
 
     def test_shared_account_cooldown_and_budget(self):
         self.config["accounts"]["owm"]["requests_per_hour"] = 1

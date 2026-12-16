@@ -33,24 +33,37 @@ class StoredNetatmo(NetatmoRealtimeService):
         self.store.put(f"tokens/{self.account_id}", {"identity": self.identity, "token": data})
 
 
+class Deferred(RateLimited):
+    """Existing cooldown or local budget, never a new upstream failure."""
+
+
+class LeaseLost(Exception):
+    pass
+
+
 class Worker:
     def __init__(self, config, store, publisher=None, clock=time.time):
         self.config, self.store, self.publisher, self.clock = config, store, publisher, clock
         self.owner = uuid.uuid4().hex
         self.providers = {}
 
+    def renew(self):
+        if not self.store.lease("worker", self.owner, self.clock(), 300):
+            raise LeaseLost()
+
     def guard(self, account_id):
         now = self.clock()
-        if not self.store.lease("worker", self.owner, now, 300):
-            raise RateLimited(30)
+        self.renew()
         account = self.config["accounts"][account_id]
         cooldown = self.store.get(f"cooldown/{account_id}")
         if cooldown and cooldown["value"]["until"] > now:
-            raise RateLimited(cooldown["value"]["until"] - now)
-        for window, limit in ((3600, account.get("requests_per_hour", 100)),
-                              (10, account.get("requests_per_10_seconds", 2 if account["provider"] == "netatmo" else 20))):
-            if not self.store.reserve(account_id, now, int(limit), window):
-                raise RateLimited(window)
+            raise Deferred(cooldown["value"]["until"] - now)
+        delay = self.store.reserve_windows(account_id, now, {
+            3600: int(account.get("requests_per_hour", 100)),
+            10: int(account.get("requests_per_10_seconds", 2 if account["provider"] == "netatmo" else 20)),
+        })
+        if delay:
+            raise Deferred(delay)
 
     def job(self, key, account, interval, operation, force=False):
         now = self.clock()
@@ -59,11 +72,17 @@ class Worker:
         if status.get("next_at", 0) > now and not (force and status.get("retry_at", 0) <= now):
             return
         try:
-            with request_budget(lambda: self.guard(account)) as attempts:
+            with request_budget(lambda: self.guard(account), seconds=60) as attempts:
                 operation()
             status = {"next_at": self.clock() + interval, "last_success_at": iso(self.clock()),
                       "failures": 0, "retry_at": 0, "error": None}
+        except LeaseLost:
+            raise
+        except Deferred as exc:
+            resume = self.clock() + exc.retry_after
+            status.update(next_at=resume, retry_at=resume, error="Deferred")
         except Exception as exc:
+            self.renew()
             failures = status.get("failures", 0) + 1
             # A forecast can require several calls. Bound retries during a
             # sustained outage without locking a short refresh cycle out for an hour.
@@ -85,6 +104,7 @@ class Worker:
                 key, self.config["accounts"][account]["provider"], status["error"],
                 failures, attempts, delay,
             )
+        self.renew()
         status["requests"] = attempts
         self.store.put(f"jobs/{key}", status)
 
@@ -107,6 +127,7 @@ class Worker:
                  "configuration": location_signature(location)}
         # Date objects belong to the provider model, not the storage contract.
         value = json.loads(json.dumps(value, default=lambda value: value.isoformat()))
+        self.renew()
         self.store.put(f"forecast/{name}", value)
 
     def netatmo(self, account_id):
@@ -117,6 +138,7 @@ class Worker:
 
     def fetch_observations(self, account_id):
         data = self.netatmo(account_id).get_stations_data()
+        self.renew()
         devices = data.get("body", {}).get("devices")
         if not isinstance(devices, list):
             raise ValueError("Missing station data")
@@ -180,6 +202,12 @@ class Worker:
     def tick(self):
         if not self.store.lease("worker", self.owner, self.clock(), 300):
             return False
+        try:
+            return self._tick()
+        except LeaseLost:
+            return False
+
+    def _tick(self):
         self.accept_events()
         if self.publisher:
             published = self.store.get("mqtt/locations")
@@ -201,7 +229,7 @@ class Worker:
             self.job(f"observations/{account_id}", account_id, account.get("reconcile_minutes", 30) * 60,
                      lambda account_id=account_id: self.fetch_observations(account_id), force)
         for name, location in self.config["locations"].items():
-            self.store.lease("worker", self.owner, self.clock(), 300)
+            self.renew()
             if location.get("forecast"):
                 account = location["forecast"]["account"]
                 cached = self.store.get(f"forecast/{name}")

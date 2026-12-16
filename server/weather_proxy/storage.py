@@ -22,7 +22,7 @@ class Storage(Protocol):
     def acknowledge(self, digest: str) -> None: ...
     def lease(self, name: str, owner: str, now: float, seconds: float) -> bool: ...
     def release(self, name: str, owner: str) -> None: ...
-    def reserve(self, account: str, now: float, limit: int, window: int) -> bool: ...
+    def reserve_windows(self, account: str, now: float, limits: dict[int, int]) -> float: ...
 
 
 class SQLiteStorage:
@@ -111,14 +111,25 @@ class SQLiteStorage:
             db.execute("DELETE FROM leases WHERE name=? AND owner=?", (name, owner))
 
     def reserve(self, account, now, limit, window):
+        return self.reserve_windows(account, now, {window: limit}) == 0
+
+    def reserve_windows(self, account, now, limits):
+        """Debit all windows together, or return the wait for the last blocked window."""
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT start,used FROM budgets WHERE account=? AND window=?", (account, window)).fetchone()
-            start, used = (row[0], row[1]) if row and now < row[0] + window else (now, 0)
-            if used >= limit:
-                return False
-            db.execute("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?)", (account, window, start, used + 1))
-        return True
+            rows = {r["window"]: r for r in db.execute(
+                "SELECT * FROM budgets WHERE account=?", (account,))}
+            updates = []
+            wait = 0
+            for window, limit in limits.items():
+                row = rows.get(window)
+                start, used = (row["start"], row["used"]) if row and now < row["start"] + window else (now, 0)
+                if used >= limit:
+                    wait = max(wait, start + window - now)
+                updates.append((account, window, start, used + 1))
+            if not wait:
+                db.executemany("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?)", updates)
+            return wait
 
 
 def open_storage(config):
