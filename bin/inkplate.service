@@ -18,7 +18,6 @@ WorkingDirectory=/opt/inkplate/current
 EnvironmentFile=/etc/inkplate/web.env
 ExecStartPre=/usr/bin/test -x /opt/inkplate/current/venv/bin/python3
 ExecStartPre=/usr/bin/test -d /opt/inkplate/current
-ExecStartPre=/usr/bin/test -f /etc/inkplate/web.env
 ExecStart=/opt/inkplate/current/venv/bin/python3 /opt/inkplate/current/server/web_server.py
 Restart=on-failure
 RestartSec=5

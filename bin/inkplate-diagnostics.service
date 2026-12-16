@@ -19,7 +19,6 @@ EnvironmentFile=/etc/inkplate/diagnostics.env
 Environment=INKPLATE_LOG_CONFIG=/opt/inkplate/current/server/logging.service.ini
 ExecStartPre=/usr/bin/test -x /opt/inkplate/current/venv/bin/python3
 ExecStartPre=/usr/bin/test -d /opt/inkplate/current
-ExecStartPre=/usr/bin/test -f /etc/inkplate/diagnostics.env
 ExecStart=/opt/inkplate/current/venv/bin/python3 /opt/inkplate/current/server/mqtt_diagnostics_server.py
 Restart=on-failure
 RestartSec=5

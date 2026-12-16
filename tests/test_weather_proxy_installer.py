@@ -44,6 +44,16 @@ class ProxyInstallerTests(unittest.TestCase):
         self.assertIn("/srv/proxy/data:/data:rw,Z", service["volumes"])
         self.assertNotIn("environment", service)
 
+    def test_native_build_uses_only_package_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            installer.stage_proxy(stage)
+            self.assertTrue((stage / "server/weather_proxy/worker.py").is_file())
+            self.assertTrue((stage / "server/weather/openweathermapv4/icon-map.json").is_file())
+            self.assertTrue((stage / "proxy-constraints.txt").is_file())
+            self.assertFalse((stage / "server/config").exists())
+            self.assertFalse((stage / "build").exists())
+
     def test_existing_configuration_preserved_without_replace(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

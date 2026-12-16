@@ -34,6 +34,22 @@ def write_file(path, content, dry_run, mode=0o600):
             os.unlink(temporary)
 
 
+def stage_proxy(destination):
+    """Build from a clean source tree even on upgrades with old build products."""
+    for name in ("pyproject.toml", "LICENSE", "proxy-constraints.txt"):
+        shutil.copyfile(ROOT / name, destination / name)
+    for name in ("weather", "weather_proxy"):
+        package = ROOT / "server" / name
+        for path in package.rglob("*"):
+            if path.suffix != ".py" and path.name != "icon-map.json":
+                continue
+            if path.resolve() != path or not path.is_file():
+                raise SystemExit(f"Unexpected proxy source file {path}")
+            target = destination / path.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+
+
 def verify_worker(directory, release, timeout=360):
     """Match progress to this deployment and the actual systemd main process."""
     deadline = time.monotonic() + timeout
@@ -251,8 +267,12 @@ def main(argv=None):
         run(["chown", "root:weatherproxy", directory])
         run(["chmod", "0750", directory])
         run(["python3", "-m", "venv", runtime])
-        run([runtime / "bin/python3", "-I", "-m", "pip", "install",
-             "-c", ROOT / "proxy-constraints.txt", ROOT])
+        with tempfile.TemporaryDirectory(prefix="weather-proxy-") as build:
+            stage = Path(build)
+            if not args.dry_run:
+                stage_proxy(stage)
+            run([runtime / "bin/python3", "-I", "-m", "pip", "install",
+                 "-c", stage / "proxy-constraints.txt", stage])
         run(["install", "-d", "-m", "0770", "-o", "weatherproxy", "-g", "weatherproxy", directory / "data"])
         run(["install", "-d", "-m", "0700", "-o", "weatherproxy", "-g", "weatherproxy", directory / "private"])
         for name in ("weather-proxy.yaml", "weather.env"):

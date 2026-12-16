@@ -1513,12 +1513,12 @@ def verify_installed_runtime(repo_root: Path, install_dir: Path) -> None:
 
 
 def ensure_venv(dry_run: bool) -> None:
-    run(["python3", "-m", "venv", str(VENV_DIR)], sudo=True, dry_run=dry_run)
+    run(["python3", "-m", "venv", str(VENV_DIR)], sudo=True, dry_run=dry_run, umask=0o022)
 
 
 def refresh_dependencies(dry_run: bool) -> None:
     run([str(VENV_DIR / "bin/python"), "-I", "-m", "pip", "install",
-         "-r", str(VENV_DIR.parent / "server/requirements.txt")], sudo=True, dry_run=dry_run)
+         "-r", str(VENV_DIR.parent / "server/requirements.txt")], sudo=True, dry_run=dry_run, umask=0o022)
 
 
 def remove_legacy_application_logs(dry_run: bool) -> None:
@@ -1679,7 +1679,8 @@ def backup_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.bak.{timestamp}")
 
 
-def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool = True) -> subprocess.CompletedProcess[str] | None:
+def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool = True,
+        umask: int = -1) -> subprocess.CompletedProcess[str] | None:
     full_cmd = list(cmd)
     if sudo and os.geteuid() != 0:
         if not PRIVILEGE_PREFIX:
@@ -1693,7 +1694,7 @@ def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool =
         print(f"Would run: {printable}")
         return None
     print(f"Running: {printable}")
-    return subprocess.run(full_cmd, check=check, text=True)
+    return subprocess.run(full_cmd, check=check, text=True, umask=umask)
 
 
 def print_preview(path: Path, text: str) -> None:
