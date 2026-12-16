@@ -144,7 +144,10 @@ tickets.
 
 **If initial verification fails**, keep the old producer stopped. Correct the
 connectivity or upstream problem and rerun update with the original location ID.
-The installer resumes the existing plan. Changes to the old configuration or
+The installer resumes the existing plan. If the YAML was switched just before
+an interruption, rerunning update completes the environment switch after
+checking the original backup and the recorded file hashes. It refuses to
+overwrite intervening edits. Changes to the old configuration or
 credentials invalidate its fingerprints. Preserve the plan and resolve the
 difference before regenerating it. A completed proxy update can remain active
 after a subsequent calendar failure. Check both versions before retrying.

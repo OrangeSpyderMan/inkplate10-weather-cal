@@ -215,6 +215,16 @@ def managed_command(command):
     return [*command, *files, "-f", ".weathercal-migration/compose.json"]
 
 
+def resume_cutover(work, source, env, config, dry_run):
+    if dry_run or is_direct(config) or not (work / "pending.json").is_file():
+        return
+    try:
+        from calendar_setup import finish_cutover
+        finish_cutover(work, source, env)
+    except (ValueError, KeyError, OSError, ImportError) as exc:
+        raise SystemExit(f"Cannot complete the interrupted weather migration. Check {work} ({type(exc).__name__}).") from None
+
+
 def setup_proxy(root, mode, config, answers, dry_run, compose=None):
     """Plan a standalone install or migrate the old producer exactly once."""
     native = mode == "systemd"
@@ -311,6 +321,8 @@ def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
             import yaml
         except ImportError:
             raise SystemExit("Install python3-yaml and python3-requests before upgrading this Compose project.") from None
+    resume_cutover(repo_root / ".weathercal-migration", repo_root / SERVER_CONFIG,
+                   repo_root / DOCKER_ENV_FILE, current_config, dry_run)
     if is_direct(current_config):
         if action == "reconfigure":
             raise SystemExit("Select update to migrate an existing direct-provider installation.")
@@ -583,6 +595,8 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
     if not dry_run:
         # Lock down the old service-owned ancestors before writing configuration.
         protect_native_directories()
+    resume_cutover(NATIVE_ENV_FILE.parent / "migration", INSTALL_DIR / SERVER_CONFIG,
+                   NATIVE_ENV_FILE, current_config, dry_run)
     if is_direct(current_config):
         setup_proxy(repo_root, "systemd", current_config, None, dry_run)
         action = "update"

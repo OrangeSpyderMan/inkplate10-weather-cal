@@ -1,5 +1,6 @@
 """Private, resumable transition from a direct calendar to a managed proxy."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import subprocess
 import sys
 
 from weather_proxy.config import read_environment
-from weather_proxy.migrate import activate, build_plan, private_write, write_plan
+from weather_proxy.migrate import activate, build_plan, fingerprint, private_write, write_plan
 
 
 NATIVE_PROXY = Path("/srv/weatherproxy")
@@ -16,16 +17,43 @@ NATIVE_PROXY = Path("/srv/weatherproxy")
 
 def calendar_environment(path, token, compose):
     original = path.read_text() if path.exists() else ""
-    backup = path.with_name(path.name + ".direct-provider.bak")
-    if not backup.exists():
-        private_write(backup, original)
     lines = [line for line in original.splitlines()
              if not line.partition("=")[0].strip().startswith(
                  ("WEATHER_API_KEY", "NETATMO_", "WEATHER_PROXY_TOKEN", "COMPOSE_FILE"))]
     lines.append("WEATHER_PROXY_TOKEN=" + json.dumps(token))
     if compose:
         lines.append("COMPOSE_FILE=docker-compose.yml:.weathercal-migration/compose.json")
-    private_write(path, "\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
+
+
+def finish_cutover(work, source, env):
+    """Complete an interrupted YAML/environment pair only for the verified plan."""
+    pending = work / "pending.json"
+    if not pending.is_file():
+        return
+    plan = work / "plan"
+    metadata = json.loads((plan / "migration.json").read_text())
+    target = json.loads(pending.read_text())
+    previous = source.with_name(source.name + ".direct-provider.bak")
+    if (str(source.resolve()) != metadata["source"] or str(env.resolve()) != metadata["env_file"]
+            or fingerprint(source) != target["yaml"] or not previous.is_file()
+            or fingerprint(previous) != metadata["source_sha256"]):
+        raise ValueError("Calendar changed during cutover. Check the migration plan before continuing.")
+    if fingerprint(env) != target["env"]:
+        if fingerprint(env) != metadata["env_file_sha256"]:
+            raise ValueError("Environment changed during cutover. Check the migration plan before continuing.")
+        token = read_environment(plan / "weather.env")["WEATHER_PROXY_CALENDAR_TOKEN"]
+        content = calendar_environment(env, token, target["compose"])
+        if hashlib.sha256(content.encode()).hexdigest() != target["env"]:
+            raise ValueError("Pending calendar credentials changed. Review the migration plan.")
+        backup = env.with_name(env.name + ".direct-provider.bak")
+        if backup.exists():
+            if fingerprint(backup) != metadata["env_file_sha256"]:
+                raise ValueError("The previous calendar environment backup does not match the migration plan.")
+        else:
+            private_write(backup, env.read_bytes().decode())
+        private_write(env, content)
+    pending.unlink()
 
 
 def managed_compose(root, work, mode):
@@ -107,6 +135,8 @@ def provision(*, root, native, work, source, env, proxy_url, compose, managed, m
         plan["proxy"]["server"]["host"] = "127.0.0.1" if native else "0.0.0.0"
         plan["calendar"]["weather"]["token"] = "${WEATHER_PROXY_TOKEN}"
         write_plan(plan, plan_dir)
+        if fresh:
+            env.unlink()
     else:
         metadata = json.loads((plan_dir / "migration.json").read_text())
         if metadata["source"] != str((work / "calendar.yaml" if fresh else source).resolve()):
@@ -131,6 +161,10 @@ def provision(*, root, native, work, source, env, proxy_url, compose, managed, m
             subprocess.run([*managed, "up", "-d", "--no-build", "weather-proxy"], check=True, cwd=root)
     if not fresh:
         print("Checking forecast coverage and configured station observations before cutover.")
-        activate(plan_dir, verify_url="http://127.0.0.1:8090", wait_seconds=180)
-        calendar_environment(env, token, not native)
+        content = calendar_environment(env, token, not native)
+        private_write(work / "pending.json", json.dumps({
+            "yaml": fingerprint(plan_dir / "calendar-proxy.yaml"),
+            "env": hashlib.sha256(content.encode()).hexdigest(), "compose": not native}))
+        activate(plan_dir, verify_url="http://127.0.0.1:8090", wait_seconds=180, resume=resume)
+        finish_cutover(work, source, env)
     return token

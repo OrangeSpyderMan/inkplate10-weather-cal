@@ -194,13 +194,13 @@ def write_plan(plan, directory, dry_run=False):
     private_write(ignore, existing + "\nweather-proxy.yaml\nweather.env\ncalendar-proxy.yaml\nmigration.json\n")
 
 
-def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0):
+def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0, resume=False):
     if not math.isfinite(wait_seconds) or wait_seconds < 0:
         raise ValueError("Migration wait must be finite and non-negative")
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
-            return _activate_once(directory, verify_url=verify_url, dry_run=dry_run)
+            return _activate_once(directory, verify_url=verify_url, dry_run=dry_run, resume=resume)
         except (ProxyNotReady, requests.RequestException) as exc:
             if time.monotonic() >= deadline:
                 message = str(exc) if isinstance(exc, ProxyNotReady) else "Proxy API is not reachable; calendar was not changed"
@@ -208,7 +208,7 @@ def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
 
 
-def _activate_once(directory, *, verify_url=None, dry_run=False):
+def _activate_once(directory, *, verify_url=None, dry_run=False, resume=False):
     directory = Path(directory)
     metadata = json.loads((directory / "migration.json").read_text())
     source = Path(metadata["source"])
@@ -220,7 +220,8 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
         if metadata.get("env_file") and fingerprint(metadata["env_file"]) != metadata["env_file_sha256"]:
             raise ValueError("Calendar environment changed since migration was prepared; regenerate the plan")
     unchanged()
-    candidate = yaml.safe_load((directory / "calendar-proxy.yaml").read_text())
+    candidate_text = (directory / "calendar-proxy.yaml").read_text()
+    candidate = yaml.safe_load(candidate_text)
     if dry_run:
         print("Would verify proxy weather, back up the direct configuration, and atomically switch the calendar")
         return
@@ -263,19 +264,19 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
         display.fetch()
     unchanged()
     backup = source.with_name(source.name + ".direct-provider.bak")
-    if backup.exists():
-        raise ValueError("Direct-provider backup already exists; preserve it and choose a fresh migration plan")
     original = source.stat()
-    # Exclusive creation also prevents two activators from replacing the backup.
-    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as stream:
-        stream.write(source.read_text())
-    if os.geteuid() == 0:
-        os.chown(backup, original.st_uid, original.st_gid)
+    if backup.exists():
+        if not resume or backup.is_symlink() or fingerprint(backup) != metadata["source_sha256"]:
+            raise ValueError("Direct-provider backup already exists. Review it before continuing.")
+    else:
+        # Exclusive creation also prevents two activators from replacing the backup.
+        descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(source.read_bytes())
     # Preserve read access needed by an existing container/service, while never
     # carrying executable bits or group/other write access into the new config.
     mode = calendar_config_mode(original.st_mode)
-    private_write(source, yaml.safe_dump(candidate, sort_keys=False), mode=mode)
+    private_write(source, candidate_text, mode=mode)
     if os.geteuid() == 0:
         os.chown(source, original.st_uid, original.st_gid)
     print(f"Calendar switched; direct configuration backup: {backup}")

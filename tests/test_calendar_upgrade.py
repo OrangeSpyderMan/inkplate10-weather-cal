@@ -82,6 +82,25 @@ class UpgradeTests(unittest.TestCase):
 
         self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer " + token)
 
+    def test_resume_between_config_and_environment_checks_both_files(self):
+        before = self.env.read_bytes()
+        with mock.patch.object(calendar_setup, "finish_cutover", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                calendar_setup.provision(**self.args)
+        self.assertEqual(self.env.read_bytes(), before)
+        config = install_server.read_simple_yaml(self.source)
+        self.assertFalse(install_server.is_direct(config))
+        self.env.write_text("OPERATOR_EDIT=yes")
+        with self.assertRaises(SystemExit):
+            install_server.resume_cutover(self.work, self.source, self.env, config, False)
+        self.assertEqual(self.env.read_text(), "OPERATOR_EDIT=yes")
+        self.env.write_bytes(before)
+        install_server.resume_cutover(self.work, self.source, self.env, config, False)
+        self.assertEqual(self.env.with_name(".env.direct-provider.bak").read_bytes(), before)
+        self.assertEqual(read_environment(self.env)["WEATHER_PROXY_TOKEN"],
+                         read_environment(self.work / "plan/weather.env")["WEATHER_PROXY_CALENDAR_TOKEN"])
+        self.assertFalse((self.work / "pending.json").exists())
+
     def test_flow_mapping_is_detected(self):
         config = install_server.parse_simple_yaml("weather: {service: accuweather}")
         self.assertTrue(install_server.is_direct(config))
