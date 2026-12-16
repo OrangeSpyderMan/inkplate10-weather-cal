@@ -1,4 +1,5 @@
-const CACHE_NAME = "weather-calendar-pwa-v5";
+const CACHE_PREFIX = "weather-calendar-pwa-";
+const CACHE_NAME = CACHE_PREFIX + "v6";
 const APP_SHELL = [
   "/app",
   "/app.css",
@@ -13,7 +14,9 @@ const APP_SHELL = [
 
 self.addEventListener("install", event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME)
+      .then(cache => cache.addAll(APP_SHELL))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -21,21 +24,24 @@ self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys().then(names => Promise.all(
       names
-        .filter(name => name !== CACHE_NAME)
+        .filter(name => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
         .map(name => caches.delete(name))
-    ))
+    )).then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", event => {
-  const url = new URL(event.request.url);
+  const request = event.request;
+  const url = new URL(request.url);
 
-  if (url.pathname === "/app/calendar.png" || url.pathname.startsWith("/api/")) {
-    event.respondWith(fetch(event.request));
+  // Let the browser handle HTTP authentication challenges on /status.
+  // Even a pass-through respondWith(fetch(...)) can suppress the login prompt.
+  if (request.method !== "GET" || url.origin !== self.location.origin ||
+      !APP_SHELL.includes(url.pathname) || url.search) {
     return;
   }
 
   event.respondWith(
-    caches.match(event.request).then(cached => cached || fetch(event.request))
+    caches.match(request, { cacheName: CACHE_NAME }).then(cached => cached || fetch(request))
   );
 });

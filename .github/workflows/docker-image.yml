@@ -79,6 +79,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Test calendar service worker
+        run: node --test tests/service-worker.test.cjs
+
       - name: Generate version manifest
         run: python3 bin/generate_version_manifest.py
 
