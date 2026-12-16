@@ -1,0 +1,15 @@
+# Use in place of docker-compose.mqtt.yml.
+services:
+  mqtt:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:8883:8883"
+    volumes:
+      - ./server/mqtt/mosquitto-secure.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./server/mqtt/weather.acl:/mosquitto/config/weather.acl:ro
+      - ${MQTT_SECRETS_DIR:?set MQTT_SECRETS_DIR to the protected credentials directory}:/mosquitto/secrets:ro
+      - mqtt-secure-data:/mosquitto/data
+
+volumes:
+  mqtt-secure-data:

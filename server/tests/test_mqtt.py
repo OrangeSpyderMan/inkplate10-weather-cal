@@ -105,12 +105,16 @@ class MqttDiagnosticListenerTests(unittest.TestCase):
             mqtt_diagnostics.MAX_DIAGNOSTIC_MESSAGE_LENGTH + 1
         )
 
+        listener.client_log = mock.Mock()
         listener._on_message(
             client_class.return_value,
             None,
             FakeMessage(payload),
         )
 
+        listener.client_log.info.assert_called_once()
+        self.assertLessEqual(len(listener.client_log.info.call_args.args[0]),
+                             mqtt_diagnostics.MAX_DIAGNOSTIC_MESSAGE_LENGTH)
         diagnostic = store.append_diagnostic.call_args.args[0]
         self.assertEqual(
             len(diagnostic["message"]),
