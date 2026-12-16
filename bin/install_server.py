@@ -352,7 +352,7 @@ def running_proxy_directory() -> Path | None:
         if (
             unit.get("ActiveState") != "active"
             or unit.get("SubState") != "running"
-            or unit.get("User") != "weatherproxy"
+            or unit.get("User") not in (("weatherproxy", "weatherproxy-web") if service.endswith("-web") else ("weatherproxy",))
             or not directory.is_absolute()
             or directory == Path("/")
         ):

@@ -65,7 +65,10 @@ class ProxyInstallerTests(unittest.TestCase):
         self.assertIn("\nWorkingDirectory=/srv/weatherproxy\n", web)
         self.assertIn("\nWorkingDirectory=/srv/weatherproxy\n", worker)
         self.assertIn('ReadWritePaths="/srv/weatherproxy/data"', worker)
-        self.assertIn("UMask=0077", worker)
+        self.assertIn("UMask=0007", worker)
+        self.assertIn("prepare-web", worker)
+        self.assertIn("User=weatherproxy-web", web)
+        self.assertNotIn("weather.env", web)
         self.assertIn("User=weatherproxy", web)
 
     def test_container_config_directory_is_private_to_runtime_owner(self):

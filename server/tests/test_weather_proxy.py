@@ -73,6 +73,21 @@ class StorageTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_web_configuration_and_token_migration(self):
+        from weather_proxy.config import web_configuration
+        web = validate(web_configuration(validate(configuration())))
+        self.assertNotIn("private-key", json.dumps(web))
+        self.assertNotIn("private-refresh", json.dumps(web))
+        self.assertIn("private-secret", json.dumps(web))
+        self.store.put("tokens/station", {"refresh_token": "latest"})
+        private = SQLiteStorage(self.path.with_suffix(".private"))
+        self.store.migrate_tokens(private)
+        self.assertEqual(private.get("tokens/station")["value"]["refresh_token"], "latest")
+        self.assertFalse(self.store.scan("tokens/"))
+        private.put("tokens/station", {"refresh_token": "rotated"})
+        self.store.migrate_tokens(private)
+        self.assertEqual(private.get("tokens/station")["value"]["refresh_token"], "rotated")
+
     def test_revision_restart_and_isolation(self):
         self.assertEqual(self.store.put("weather/a", {"current": 1}), 1)
         self.assertEqual(self.store.put("weather/a", {"current": 2}), 2)

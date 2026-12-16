@@ -1,12 +1,15 @@
 import argparse
 import logging
+import json
+from pathlib import Path
+import tempfile
 import os
 import signal
 import subprocess
 import sys
 import threading
 
-from .config import load_config, load_environment
+from .config import load_config, load_environment, web_configuration
 from .storage import open_storage
 from .worker import Worker
 
@@ -17,13 +20,27 @@ def main():
         return migrate_calendar(sys.argv[2:])
     parser = argparse.ArgumentParser(description="WeatherProxy forecast and observation service")
     parser.epilog = "Prepare or activate a calendar migration with: weather-proxy migrate-calendar --help"
-    parser.add_argument("command", choices=("serve", "web", "worker", "check", "webhooks", "register-webhook"), nargs="?", default="serve")
+    parser.add_argument("command", choices=("serve", "web", "worker", "check", "prepare-web", "webhooks", "register-webhook"), nargs="?", default="serve")
     parser.add_argument("--config")
     parser.add_argument("--account")
     parser.add_argument("--url")
     args = parser.parse_args()
-    load_environment(os.environ.get("WEATHER_PROXY_ENV_FILE", "/config/weather.env"))
+    if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
+        load_environment(os.environ.get("WEATHER_PROXY_ENV_FILE", "/config/weather.env"))
     config = load_config(args.config)
+    if args.command in ("serve", "prepare-web"):
+        store = open_storage(config["storage"])
+        cache = Path(config["storage"]["path"])
+        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
+        store.migrate_tokens(open_storage({"path": private}))
+        web_path = cache.parent / "weather-web.json"
+        with tempfile.NamedTemporaryFile("w", dir=cache.parent, delete=False) as handle:
+            json.dump(web_configuration(config), handle)
+            if os.environ.get("WEATHER_PROXY_SHARED_CACHE"):
+                os.fchmod(handle.fileno(), 0o640)
+        os.replace(handle.name, web_path)
+        if args.command == "prepare-web":
+            return 0
     if args.command == "check":
         print(f"Valid configuration: {len(config['locations'])} locations")
         return 0
@@ -38,9 +55,15 @@ def main():
                 "--access-logfile", "-", "weather_proxy.api:create_app()"]
         os.execv(sys.executable, argv)
     if args.command == "serve":
-        children = [subprocess.Popen([sys.executable, "-m", "weather_proxy", command,
-                                     *(["--config", args.config] if args.config else [])])
-                    for command in ("web", "worker")]
+        web_env = {key: os.environ[key] for key in ("PATH", "LANG", "WEATHER_PROXY_RELEASE")
+                   if key in os.environ}
+        web_env["WEATHER_PROXY_WEB_ONLY"] = "1"
+        children = [
+            subprocess.Popen([sys.executable, "-m", "weather_proxy", "worker",
+                              *(["--config", args.config] if args.config else [])]),
+            subprocess.Popen([sys.executable, "-m", "weather_proxy", "web",
+                              "--config", str(web_path)], env=web_env),
+        ]
         stopping = threading.Event()
         def stop(*unused):
             stopping.set()
@@ -65,6 +88,10 @@ def main():
                     child.wait()
         return result
     store = open_storage(config.get("storage", {}))
+    if args.command in ("worker", "webhooks", "register-webhook"):
+        cache = Path(config["storage"]["path"])
+        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
+        store.migrate_tokens(open_storage({"path": private}))
     if args.command in ("webhooks", "register-webhook"):
         if args.account not in config["accounts"] or config["accounts"][args.account]["provider"] != "netatmo":
             parser.error("--account must name a Netatmo account")

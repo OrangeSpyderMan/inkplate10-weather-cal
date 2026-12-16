@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import sqlite3
+import time
+import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,31 +34,60 @@ def write_file(path, content, dry_run, mode=0o600):
             os.unlink(temporary)
 
 
-def systemd_unit(directory, command):
+def verify_worker(directory, release, timeout=360):
+    """Match progress to this deployment and the actual systemd main process."""
+    deadline = time.monotonic() + timeout
+    path = directory / "data/weather-proxy.sqlite3"
+    while time.monotonic() < deadline:
+        pid = subprocess.check_output(["systemctl", "show", "weather-proxy-worker",
+                                       "--property=MainPID", "--value"], text=True).strip()
+        if path.is_file() and pid and pid != "0":
+            from contextlib import closing
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT value FROM documents WHERE key='worker/status'").fetchone()
+            status = json.loads(row[0]) if row else {}
+            if status.get("release") == release and str(status.get("pid")) == pid:
+                print(f"Worker completed a cycle on release {release}")
+                return
+        time.sleep(2)
+    raise SystemExit("WeatherProxy worker did not complete a cycle on the new release. Check its lease and journal.")
+
+
+def systemd_unit(directory, command, release="development"):
+    web = command == "web"
+    settings = ([("WEATHER_PROXY_WEB_ONLY", "1")] if web else [
+        ("WEATHER_PROXY_ENV_FILE", directory / "weather.env"),
+        ("WEATHER_PROXY_TOKEN_PATH", directory / "private/tokens.sqlite3")])
+    environment = "\n".join("Environment=" + json.dumps(f"{k}={v}") for k, v in settings)
+
     # systemd command parsing supports double quoted arguments, not shell quoting.
     executable = json.dumps(str(directory / "venv/bin/python3"))
-    config = json.dumps(str(directory / "weather-proxy.yaml"))
+    config = json.dumps(str(directory / ("data/weather-web.json" if web else "weather-proxy.yaml")))
     return f"""[Unit]
 Description=WeatherProxy {command}
-After=network-online.target
+After=network-online.target{" weather-proxy-worker.service" if web else ""}
 Wants=network-online.target
 
 [Service]
-User=weatherproxy
+User={"weatherproxy-web" if web else "weatherproxy"}
 Group=weatherproxy
 WorkingDirectory={directory}
-Environment={json.dumps(f"WEATHER_PROXY_ENV_FILE={directory}/weather.env")}
+{environment}
+Environment=WEATHER_PROXY_RELEASE={release}
+Environment={json.dumps(f"WEATHER_PROXY_SHARED_CACHE={directory}/data/weather-proxy.sqlite3")}
 Environment={json.dumps(f"WEATHER_PROXY_STORAGE_PATH={directory}/data/weather-proxy.sqlite3")}
-ExecStart={executable} -m weather_proxy {command} --config {config}
+{"" if web else f'ExecStartPre={executable} -I -m weather_proxy prepare-web --config {config}'}
+ExecStart={executable} -I -m weather_proxy {command} --config {config}
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=40
-UMask=0077
+UMask=0007
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths={json.dumps(str(directory / "data"))}
+{"" if web else "ReadWritePaths=" + json.dumps(str(directory / "private"))}
 
 [Install]
 WantedBy=multi-user.target
@@ -117,7 +149,10 @@ def main(argv=None):
         parser.error("Configuration and supplied environment files must exist")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
-    directory = (args.install_dir or Path("/srv/weatherproxy" if args.mode == "systemd" else "./weather-proxy-install")).resolve()
+    directory = args.install_dir or Path("/srv/weatherproxy" if args.mode == "systemd" else "./weather-proxy-install")
+    if args.mode == "systemd" and directory.is_symlink():
+        parser.error("Use a real WeatherProxy installation directory")
+    directory = directory.resolve()
     if args.mode == "systemd" and not args.dry_run and os.geteuid() != 0:
         parser.error("systemd installation requires root")
     if any(char in str(directory) for char in "\n\r%"):
@@ -174,6 +209,16 @@ def main(argv=None):
             # Installed code must be readable by the runtime UID even when the
             # invoking root shell uses umask 077; secrets use explicit 0600.
             subprocess.run(list(map(str, command)), check=True, umask=0o022)
+    if args.mode == "systemd":
+        if directory == Path("/") or not directory.parent.is_dir():
+            parser.error("Choose a dedicated installation directory under a trusted parent")
+        if not args.dry_run:
+            directory.mkdir(exist_ok=True)
+            os.chown(directory, 0, 0)
+            os.chmod(directory, 0o750)
+            for name in ("data", "private", "releases", "weather.env", "weather-proxy.yaml"):
+                if (directory / name).is_symlink():
+                    parser.error(f"Refusing a symbolic link at {name}")
     # Config must use /data in OCI images and the persistent data/ directory in
     # native installs. Validate through the installed runtime before starting.
     for source, filename in ((args.config, "weather-proxy.yaml"), (args.env_file, "weather.env")):
@@ -193,27 +238,54 @@ def main(argv=None):
         # Re-running updates the package but preserves state, config and secrets.
         if args.dry_run or subprocess.run(["id", "weatherproxy"], capture_output=True).returncode:
             run(["useradd", "--system", "--user-group", "--home-dir", directory, "--shell", "/usr/sbin/nologin", "weatherproxy"])
-        run(["chown", "weatherproxy:weatherproxy", directory])
-        run(["chmod", "0700", directory])
-        run(["python3", "-m", "venv", directory / "venv"])
-        run([directory / "venv/bin/pip", "install", "--upgrade", ROOT])
-        run(["mkdir", "-p", "-m", "0700", directory / "data"])
-        run(["chown", "weatherproxy:weatherproxy", directory / "data", directory / "weather-proxy.yaml"])
-        if args.env_file or (directory / "weather.env").exists():
-            run(["chown", "weatherproxy:weatherproxy", directory / "weather.env"])
-        run(["runuser", "-u", "weatherproxy", "--", "env",
-             f"WEATHER_PROXY_ENV_FILE={directory}/weather.env",
-             f"WEATHER_PROXY_STORAGE_PATH={directory}/data/weather-proxy.sqlite3",
-             directory / "venv/bin/python3", "-m", "weather_proxy", "check",
-             "--config", directory / "weather-proxy.yaml"])
-        # Runtime loads secrets as the service user; validate without printing them.
+        if args.dry_run or subprocess.run(["id", "weatherproxy-web"], capture_output=True).returncode:
+            run(["useradd", "--system", "--gid", "weatherproxy", "--no-create-home",
+                 "--shell", "/usr/sbin/nologin", "weatherproxy-web"])
+        release = uuid.uuid4().hex
+        releases = directory / "releases"
+        runtime = releases / release
+        run(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", releases])
+        run(["chown", "root:weatherproxy", directory])
+        run(["chmod", "0750", directory])
+        run(["python3", "-m", "venv", runtime])
+        run([runtime / "bin/python3", "-I", "-m", "pip", "install",
+             "-c", ROOT / "proxy-constraints.txt", ROOT])
+        run(["install", "-d", "-m", "0770", "-o", "weatherproxy", "-g", "weatherproxy", directory / "data"])
+        run(["install", "-d", "-m", "0700", "-o", "weatherproxy", "-g", "weatherproxy", directory / "private"])
+        for name in ("weather-proxy.yaml", "weather.env"):
+            file = directory / name
+            if args.dry_run or file.exists():
+                run(["chown", "weatherproxy:weatherproxy", file])
+                run(["chmod", "0400", file])
+        validate = ["runuser", "-u", "weatherproxy", "--", "env",
+                    f"WEATHER_PROXY_ENV_FILE={directory}/weather.env",
+                    f"WEATHER_PROXY_STORAGE_PATH={directory}/data/weather-proxy.sqlite3",
+                    f"WEATHER_PROXY_SHARED_CACHE={directory}/data/weather-proxy.sqlite3",
+                    f"WEATHER_PROXY_TOKEN_PATH={directory}/private/tokens.sqlite3",
+                    runtime / "bin/python3", "-I", "-m", "weather_proxy"]
+        config_args = ["--config", directory / "weather-proxy.yaml"]
+        run([*validate, "check", *config_args])
+        # Prepare before activation, while the old token owner is stopped.
+        if args.start:
+            for unit in ("weather-proxy-web", "weather-proxy-worker"):
+                if not args.dry_run and subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0:
+                    run(["systemctl", "stop", unit])
+        if not args.dry_run:
+            link = directory / "venv"
+            if link.exists() and not link.is_symlink():
+                link.rename(directory / ("legacy-venv-" + release))
+            staging = directory / (".venv-" + release)
+            staging.symlink_to(runtime)
+            os.replace(staging, link)
         for command in ("web", "worker"):
             write_file(Path(f"/etc/systemd/system/weather-proxy-{command}.service"),
-                       systemd_unit(directory, command), args.dry_run, 0o644)
+                       systemd_unit(directory, command, release), args.dry_run, 0o644)
         run(["systemctl", "daemon-reload"])
         run(["systemctl", "enable", "weather-proxy-web", "weather-proxy-worker"])
         if args.start:
-            run(["systemctl", "restart", "weather-proxy-web", "weather-proxy-worker"])
+            run(["systemctl", "restart", "weather-proxy-worker", "weather-proxy-web"])
+            if not args.dry_run:
+                verify_worker(directory, release)
     else:
         image = "weatherproxy:local" if args.build else args.image
         if args.mode == "oci":

@@ -49,7 +49,9 @@ class SQLiteStorage:
                     PRIMARY KEY(account, window));
                 PRAGMA user_version=1;
             """)
-        os.chmod(self.path, 0o600)
+        if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
+            shared = os.environ.get("WEATHER_PROXY_SHARED_CACHE") == self.path
+            os.chmod(self.path, 0o660 if shared else 0o600)
 
     @contextmanager
     def connection(self):
@@ -61,6 +63,18 @@ class SQLiteStorage:
                 yield db
         finally:
             db.close()
+
+    def migrate_tokens(self, private):
+        """Copy once under an exclusive writer lock. Never overwrite newer rotated tokens."""
+        with self.connection() as db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            for row in db.execute("SELECT key,value FROM documents WHERE key GLOB 'tokens/*'"):
+                if not private.get(row["key"]):
+                    private.put(row["key"], json.loads(row["value"]))
+            db.execute("DELETE FROM documents WHERE key GLOB 'tokens/*'")
+        with self.connection() as db:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def get(self, key):
         with self.connection() as db:

@@ -90,7 +90,8 @@ def validate(config):
 
 def load_config(path=None):
     path = Path(path or os.environ.get("WEATHER_PROXY_CONFIG", "weather-proxy.yaml")).resolve()
-    config = validate(expand(yaml.safe_load(path.read_text())))
+    raw = yaml.safe_load(path.read_text())
+    config = validate(raw if os.environ.get("WEATHER_PROXY_WEB_ONLY") else expand(raw))
     storage = config.setdefault("storage", {})
     storage_path = Path(os.environ.get("WEATHER_PROXY_STORAGE_PATH", storage.get("path", "data/weather-proxy.sqlite3")))
     storage["path"] = str(storage_path)
@@ -131,3 +132,17 @@ def read_environment(path):
 def load_environment(path):
     for key, value in read_environment(path).items():
         os.environ.setdefault(key, value)
+
+def web_configuration(config):
+    """Only public routing metadata, API auth and webhook verification material."""
+    result = {key: config[key] for key in ("locations", "server", "api_token", "storage") if key in config}
+    result["accounts"] = {}
+    for name, account in config["accounts"].items():
+        if account["provider"] == "netatmo":
+            result["accounts"][name] = {
+                "provider": "netatmo", "client_secret": account["client_secret"],
+                "user_id": account["user_id"], "client_id": "unused", "refresh_token": "unused",
+            }
+        else:
+            result["accounts"][name] = {"provider": account["provider"], "apikey": "unused"}
+    return result
