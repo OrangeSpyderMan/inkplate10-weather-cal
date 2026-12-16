@@ -46,7 +46,9 @@ def create_app(config=None, store=None, clock=time.time):
         doc = store.get("worker/status")
         status = doc["value"] if doc else {}
         release = os.environ.get("WEATHER_PROXY_RELEASE", "development")
+        instance = os.environ.get("WEATHER_PROXY_INSTANCE")
         ready = (status.get("release") == release and
+                 (not instance or status.get("instance") == instance) and
                  0 <= clock() - epoch(status["last_tick_at"]) < 300)
         return jsonify(status="ready" if ready else "waiting", release=release), 200 if ready else 503
 

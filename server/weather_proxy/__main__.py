@@ -3,6 +3,7 @@ import logging
 import json
 from pathlib import Path
 import tempfile
+import uuid
 import os
 import signal
 import subprocess
@@ -28,11 +29,20 @@ def main():
     if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
         load_environment(os.environ.get("WEATHER_PROXY_ENV_FILE", "/config/weather.env"))
     config = load_config(args.config)
-    if args.command in ("serve", "prepare-web"):
+    if args.command == "serve":
+        # A previous process with the same image digest cannot satisfy readiness.
+        os.environ["WEATHER_PROXY_INSTANCE"] = uuid.uuid4().hex
+    if args.command in ("serve", "prepare-web", "worker", "webhooks", "register-webhook"):
         store = open_storage(config["storage"])
         cache = Path(config["storage"]["path"])
-        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
+        native_vault = cache.parent.parent / "private/tokens.sqlite3"
+        default_vault = native_vault if native_vault.is_file() else cache.with_suffix(".tokens.sqlite3")
+        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(default_vault))
+        if Path(private).resolve() == cache.resolve():
+            parser.error("Token storage must be separate from the shared cache")
         store.migrate_tokens(open_storage({"path": private}))
+    if args.command in ("serve", "prepare-web"):
+        config.setdefault("server", {}).setdefault("host", os.environ.get("WEATHER_PROXY_BIND", "127.0.0.1"))
         web_path = cache.parent / "weather-web.json"
         with tempfile.NamedTemporaryFile("w", dir=cache.parent, delete=False) as handle:
             json.dump(web_configuration(config), handle)
@@ -48,14 +58,14 @@ def main():
         if args.config:
             os.environ["WEATHER_PROXY_CONFIG"] = os.path.abspath(args.config)
         server = config.get("server", {})
-        host = server.get("host", "0.0.0.0")
+        host = server.get("host", os.environ.get("WEATHER_PROXY_BIND", "127.0.0.1"))
         host = f"[{host}]" if ":" in host else host
         argv = [sys.executable, "-m", "gunicorn", "--bind", f"{host}:{server.get('port', 8090)}",
                 "--workers", str(server.get("workers", 1)), "--threads", str(server.get("threads", 4)),
                 "--access-logfile", "-", "weather_proxy.api:create_app()"]
         os.execv(sys.executable, argv)
     if args.command == "serve":
-        web_env = {key: os.environ[key] for key in ("PATH", "LANG", "WEATHER_PROXY_RELEASE")
+        web_env = {key: os.environ[key] for key in ("PATH", "LANG", "WEATHER_PROXY_RELEASE", "WEATHER_PROXY_INSTANCE")
                    if key in os.environ}
         web_env["WEATHER_PROXY_WEB_ONLY"] = "1"
         children = [
@@ -87,11 +97,6 @@ def main():
                     child.kill()
                     child.wait()
         return result
-    store = open_storage(config.get("storage", {}))
-    if args.command in ("worker", "webhooks", "register-webhook"):
-        cache = Path(config["storage"]["path"])
-        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
-        store.migrate_tokens(open_storage({"path": private}))
     if args.command in ("webhooks", "register-webhook"):
         if args.account not in config["accounts"] or config["accounts"][args.account]["provider"] != "netatmo":
             parser.error("--account must name a Netatmo account")

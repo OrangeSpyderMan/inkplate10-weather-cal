@@ -46,7 +46,7 @@ class LeaseLost(Exception):
 class Worker:
     def __init__(self, config, store, publisher=None, clock=time.time):
         self.config, self.store, self.publisher, self.clock = config, store, publisher, clock
-        self.owner = uuid.uuid4().hex
+        self.owner = os.environ.get("WEATHER_PROXY_INSTANCE") or uuid.uuid4().hex
         self.providers = {}
         self.release = os.environ.get("WEATHER_PROXY_RELEASE", "development")
         self.pool = ThreadPoolExecutor(max_workers=1) if publisher else None
