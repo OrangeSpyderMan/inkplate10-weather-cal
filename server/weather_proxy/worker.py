@@ -81,6 +81,7 @@ class Worker:
         status = document["value"] if document else {}
         if status.get("next_at", 0) > now and not (force and status.get("retry_at", 0) <= now):
             return
+        scheduled = status.get("next_at", now)
         try:
             with request_budget(lambda: self.guard(account), seconds=60) as attempts:
                 operation()
@@ -115,6 +116,8 @@ class Worker:
                 failures, attempts, delay,
             )
         self.renew()
+        status["duration_seconds"] = max(0, self.clock() - now)
+        status["schedule_delay_seconds"] = max(0, now - scheduled)
         status["requests"] = attempts
         self.store.put(f"jobs/{key}", status)
 
@@ -284,7 +287,7 @@ class Worker:
                 changed = not cached or cached["value"].get("configuration") != location_signature(location)
                 self.job(f"forecast/{name}", account, location["forecast"].get("refresh_minutes", 180) * 60,
                          lambda: self.fetch_forecast(name, location), force=changed)
-            payload = compose(self.store, name, location, self.config["accounts"], self.clock())
+            payload = compose(self.store, name, location, self.config["accounts"], self.clock(), keep_baseline=True)
             if payload is None:
                 continue
             existing = self.store.get(f"weather/{name}")
@@ -295,9 +298,8 @@ class Worker:
                 self.store.put(f"weather/{name}", payload)
             else:
                 payload = existing["value"]
-            if self.publisher:
-                if not self.publisher.delivered(name, payload):
-                    self.pending[name] = payload
+            if self.publisher and not self.publisher.delivered(name, payload):
+                self.pending[name] = {k: v for k, v in payload.items() if k != "_baseline"}
         self.renew()
         if self.publisher:
             self.flush_delivery()

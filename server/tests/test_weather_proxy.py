@@ -221,6 +221,16 @@ class ProxyTests(StorageTests):
         self.assertEqual(current["current"]["temperature"]["value"], 10)
         self.assertEqual(current["measurement_metadata"]["temperature"]["kind"], "forecast")
 
+    def test_unpublished_forecast_cannot_mix_with_last_published_observations(self):
+        self.worker.tick()
+        record = self.store.get("forecast/landry")["value"]
+        record["current"]["temperature"]["value"] = 99
+        self.store.put("forecast/landry", record)
+        self.now += 1900
+        reply = self.client.get("/api/v1/locations/landry/weather").json
+        self.assertEqual(reply["current"]["temperature"]["value"], 10)
+        self.assertNotIn("_baseline", reply)
+
     def test_upstream_failures_keep_cached_state_and_backoff_hides_secrets(self):
         self.worker.tick()
         self.now += 11000

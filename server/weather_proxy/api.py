@@ -10,7 +10,7 @@ import time
 from flask import Flask, abort, g, jsonify, request
 
 from .config import load_config, validate
-from .state import compose, convert_units, public_location, location_signature
+from .state import as_of, compose, convert_units, public_location, location_signature
 from .storage import open_storage
 
 
@@ -70,7 +70,12 @@ def create_app(config=None, store=None, clock=time.time):
             abort(400, description="units must be metric or imperial")
         # Select observations against their original forecast even if the worker
         # has stopped. No provider calls or writes are allowed on this path.
-        current = compose(store, name, config["locations"][name], config["accounts"], clock())
+        location = config["locations"][name]
+        if "_baseline" in payload:
+            current = as_of(payload, location, clock())
+        else:
+            # Legacy cached documents are replaced on the first new worker tick.
+            current = compose(store, name, location, config["accounts"], clock())
         if current is None:
             abort(503, description="Waiting for current location data")
         current.update(revision=payload["revision"], generated_at=payload["generated_at"])
