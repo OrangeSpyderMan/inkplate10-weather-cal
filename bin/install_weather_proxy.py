@@ -232,9 +232,13 @@ def main(argv=None):
         if directory == Path("/") or not directory.parent.is_dir():
             parser.error("Choose a dedicated installation directory under a trusted parent")
         if not args.dry_run:
-            directory.mkdir(exist_ok=True)
+            if not Path("/usr/bin/setfacl").is_file():
+                if not shutil.which("apt-get"):
+                    parser.error("Install the acl package before native WeatherProxy setup")
+                run(["apt-get", "install", "-y", "--no-install-recommends", "acl"])
+            directory.mkdir(mode=0o700, exist_ok=True)
             os.chown(directory, 0, 0)
-            os.chmod(directory, 0o750)
+            os.chmod(directory, 0o700)
             for name in ("data", "private", "releases", "weather.env", "weather-proxy.yaml"):
                 if (directory / name).is_symlink():
                     parser.error(f"Refusing a symbolic link at {name}")
@@ -272,7 +276,8 @@ def main(argv=None):
         runtime = releases / release
         run(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", releases])
         run(["chown", "root:weatherproxy", directory])
-        run(["chmod", "0750", directory])
+        # Services need to traverse this directory, never list its contents.
+        run(["chmod", "0710", directory])
         run(["python3", "-m", "venv", runtime])
         with tempfile.TemporaryDirectory(prefix="weather-proxy-") as build:
             stage = Path(build)
@@ -280,7 +285,13 @@ def main(argv=None):
                 stage_proxy(stage)
             run([runtime / "bin/python3", "-I", "-m", "pip", "install",
                  "-c", stage / "proxy-constraints.txt", stage])
-        run(["install", "-d", "-m", "0770", "-o", "weatherproxy", "-g", "weatherproxy", directory / "data"])
+        # Leave an active installation accessible until the coordinated restart.
+        # The worker restricts existing data before migration and grants the web ACL last.
+        data = directory / "data"
+        if args.dry_run or not data.exists():
+            run(["install", "-d", "-m", "0700", "-o", "weatherproxy", "-g", "weatherproxy", data])
+        else:
+            run(["chown", "weatherproxy:weatherproxy", data])
         run(["install", "-d", "-m", "0700", "-o", "weatherproxy", "-g", "weatherproxy", directory / "private"])
         for name in ("weather-proxy.yaml", "weather.env"):
             file = directory / name

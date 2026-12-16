@@ -29,6 +29,15 @@ class SQLiteStorage:
     def __init__(self, path):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
+            # Create private files before SQLite can create any journal files.
+            # Only prepare-web may grant access to the migrated native cache.
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                if os.environ.get("WEATHER_PROXY_SHARED_CACHE") != self.path:
+                    os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -49,9 +58,6 @@ class SQLiteStorage:
                     PRIMARY KEY(account, window));
                 PRAGMA user_version=1;
             """)
-        if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
-            shared = os.environ.get("WEATHER_PROXY_SHARED_CACHE") == self.path
-            os.chmod(self.path, 0o660 if shared else 0o600)
 
     @contextmanager
     def connection(self):
@@ -74,7 +80,9 @@ class SQLiteStorage:
                     private.put(row["key"], json.loads(row["value"]))
             db.execute("DELETE FROM documents WHERE key GLOB 'tokens/*'")
         with self.connection() as db:
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise RuntimeError("Cannot finish token migration while the cache journal is busy")
 
     def get(self, key):
         with self.connection() as db:

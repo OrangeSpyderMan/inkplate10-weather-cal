@@ -24,7 +24,8 @@ are retained. Firmware does not need an upgrade.
    volume names on upgrade.
 2. Run from a trusted checkout outside the service-owned installation. For
    Compose, install Python 3, PyYAML, requests and system timezone data on
-   the installer host. Native setup installs its Debian/Ubuntu prerequisites.
+   the installer host. Native setup installs its Debian/Ubuntu prerequisites,
+   including `acl`. The native proxy data filesystem must support POSIX ACLs.
    Use environment placeholders for credentials in the Compose YAML.
 3. For an existing direct provider, have the location ID, coordinates and
    IANA time zone ready. Check that the local port 8090 is available. If an

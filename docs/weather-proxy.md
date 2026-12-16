@@ -99,8 +99,20 @@ should bind to port 8090 on `0.0.0.0`. Host publication defaults to
 Restrict access and provide TLS before sending credentials across a network.
 
 Native installs require Python 3.11+, venv support, systemd, root, and network
-access for dependencies. They install the standalone Python package, create the
-`weatherproxy` and `weatherproxy-web` users, and install separate `weather-proxy-web` and
+access for dependencies. The data filesystem must support POSIX access control
+lists. The installer uses the distribution `acl` package for `setfacl` and
+installs it automatically on Debian and Ubuntu if missing. On other systems
+install it before upgrading.
+
+The worker makes the cache directory private during startup. After migrating
+legacy tokens and truncating the SQLite journal, it grants the web account
+access to the sanitized configuration and cache. Webhook ingestion needs
+write access to SQLite and its journal files. The rotating token database stays
+in the worker's private directory. If migration or ACL setup fails, correct
+the underlying error and restart the worker before starting the web service.
+
+The installer sets up the standalone Python package, creates the
+`weatherproxy` and `weatherproxy-web` users, and installs separate `weather-proxy-web` and
 `weather-proxy-worker` units. Inspect them with `journalctl -u weather-proxy-web
 -u weather-proxy-worker`. Config must bind to an unprivileged port.
 

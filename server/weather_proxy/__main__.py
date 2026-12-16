@@ -15,6 +15,19 @@ from .storage import open_storage
 from .worker import Worker
 
 
+WEB_USER = "weatherproxy-web"
+
+
+def grant_web_access(cache, web_config):
+    """Expose the sanitized files only after token migration and WAL truncation."""
+    # SQLite creates and removes journal files. Grant directory access last so a
+    # failed migration or ACL update leaves the cache inaccessible to the web user.
+    for path, owner, web in ((cache, "rw-", "rw-"), (web_config, "rw-", "r--"),
+                             (cache.parent, "rwx", "-wx")):
+        acl = f"u::{owner},u:{WEB_USER}:{web},g::---,o::---"
+        subprocess.run(["/usr/bin/setfacl", "--set", acl, "--", str(path)], check=True)
+
+
 def main():
     if sys.argv[1:2] == ["migrate-calendar"]:
         from .migrate import main as migrate_calendar
@@ -33,8 +46,16 @@ def main():
         # A previous process with the same image digest cannot satisfy readiness.
         os.environ["WEATHER_PROXY_INSTANCE"] = uuid.uuid4().hex
     if args.command in ("serve", "prepare-web", "worker", "webhooks", "register-webhook"):
-        store = open_storage(config["storage"])
         cache = Path(config["storage"]["path"])
+        native = args.command == "prepare-web" and bool(os.environ.get("WEATHER_PROXY_SHARED_CACHE"))
+        if native:
+            if str(cache) != os.environ["WEATHER_PROXY_SHARED_CACHE"]:
+                parser.error("Native cache path does not match the service configuration")
+            # Withdraw earlier ACLs before opening a legacy database.
+            os.chmod(cache.parent, 0o700)
+            if cache.exists():
+                os.chmod(cache, 0o600, follow_symlinks=False)
+        store = open_storage(config["storage"])
         private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
         if Path(private).resolve() == cache.resolve():
             parser.error("Token storage must be separate from the shared cache")
@@ -44,9 +65,9 @@ def main():
         web_path = cache.parent / "weather-web.json"
         with tempfile.NamedTemporaryFile("w", dir=cache.parent, delete=False) as handle:
             json.dump(web_configuration(config), handle)
-            if os.environ.get("WEATHER_PROXY_SHARED_CACHE"):
-                os.fchmod(handle.fileno(), 0o640)
         os.replace(handle.name, web_path)
+        if native:
+            grant_web_access(cache, web_path)
         if args.command == "prepare-web":
             return 0
     if args.command == "check":

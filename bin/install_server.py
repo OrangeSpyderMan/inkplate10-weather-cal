@@ -1369,6 +1369,7 @@ def configure_privilege_escalation(dry_run: bool) -> None:
 
 def install_native_prerequisites(dry_run: bool) -> None:
     packages = [
+        "acl",
         "ca-certificates",
         "python3",
         "python3-pip",
