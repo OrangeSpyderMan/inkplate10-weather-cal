@@ -77,6 +77,10 @@ def provision(*, root, native, work, source, env, proxy_url, compose, managed, m
         kwargs = dict(options, proxy_url=proxy_url, env_path=env)
         # Preflight before downtime. Read the token again after stopping its owner.
         plan = build_plan(source, **kwargs)
+        google = plan["calendar"].get("google", {})
+        if not native and any(google.get(key) and not str(google[key]).startswith("$" + "{")
+                              for key in ("apikey", "staticmaps_mapid")):
+            raise ValueError("Move inline Google credentials to .env before upgrading Compose")
         station = "netatmo" in plan["proxy"]["accounts"]
         if not native:
             subprocess.run([*compose, "build", "inkplate"], check=True, cwd=root)

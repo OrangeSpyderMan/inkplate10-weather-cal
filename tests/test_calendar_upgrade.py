@@ -78,7 +78,13 @@ class UpgradeTests(unittest.TestCase):
         admin = read_environment(self.work / "proxy/weather.env")["WEATHER_PROXY_TOKEN"]
         self.assertNotEqual(token, admin)
         self.assertNotIn(admin, self.env.read_text())
-        self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer " + admin)
+        self.assertEqual(self.get.call_args_list[-2].kwargs["headers"]["Authorization"], "Bearer " + admin)
+
+        self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer " + token)
+
+    def test_flow_mapping_is_detected(self):
+        config = install_server.parse_simple_yaml("weather: {service: accuweather}")
+        self.assertTrue(install_server.is_direct(config))
 
     def test_native_migration_reads_rotation_after_stop(self):
         self.calendar["current_conditions"] = {"source": "netatmo", "netatmo": {

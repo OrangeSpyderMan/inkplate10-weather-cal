@@ -224,11 +224,21 @@ def setup_proxy(root, mode, config, answers, dry_run, compose=None):
         raise SystemExit("Upgrade cancelled. Existing calendar configuration unchanged.")
     if answers is not None:
         answers["standalone"] = True
-        answers["start_now"] = answer_value("start_now", True)
+        if native:
+            answers["start_now"] = prompt_yes_no("Start the new local proxy?", default=True, key="start_now")
     location = prompt_text("Location ID", default="calendar", key="weather_proxy_location")
     latitude = prompt_text("Latitude", key="latitude")
     longitude = prompt_text("Longitude", key="longitude")
     timezone = prompt_text("IANA time zone", key="timezone")
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        if not (-90 <= float(latitude) <= 90 and -180 <= float(longitude) <= 180):
+            raise ValueError()
+        ZoneInfo(timezone)
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", location):
+            raise ValueError()
+    except (ValueError, ZoneInfoNotFoundError):
+        raise SystemExit("Check location ID, coordinates and IANA timezone before installing.") from None
     station = (answers["netatmo_enabled"] if answers else
                config.get("current_conditions.source", config.get("current_temperature.source")) == "netatmo")
     user = device = None
@@ -296,6 +306,11 @@ def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
     answers = None
     current_config = read_simple_yaml(existing_config_path(repo_root))
     require_renderer_migration(current_config, action)
+    if action != "fresh" and not dry_run and (repo_root / SERVER_CONFIG).is_file():
+        try:
+            import yaml
+        except ImportError:
+            raise SystemExit("Install python3-yaml and python3-requests before upgrading this Compose project.") from None
     if is_direct(current_config):
         if action == "reconfigure":
             raise SystemExit("Select update to migrate an existing direct-provider installation.")
@@ -539,6 +554,14 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
 
     validate_native_platform(dry_run)
     current_config = read_native_config()
+    if action in ("update", "update_reconfigure") and not dry_run:
+        # Legacy YAML may use flow mappings. Do not silently skip a migration
+        # on a host where the bootstrap Python lacks its YAML reader.
+        try:
+            import yaml
+        except ImportError:
+            run(["apt-get", "install", "-y", "python3-yaml"], sudo=True)
+            current_config = read_native_config()
     if action == "reconfigure" and current_config and not (RELEASES.parent / "current").exists():
         raise SystemExit("Update the installation before reconfiguring.")
     require_renderer_migration(current_config, action)
@@ -1413,7 +1436,8 @@ def copy_repo(repo_root: Path, install_dir: Path, dry_run: bool) -> None:
 def stage_calendar(source, destination):
     for entry in (source / "bin/calendar-runtime.txt").read_text().splitlines():
         path = source / entry
-        if not path.is_file() or path.resolve() != source.resolve() / entry:
+        if (Path(entry).is_absolute() or ".." in Path(entry).parts or not path.is_file()
+                or path.resolve() != source.resolve() / entry):
             raise SystemExit(f"Invalid runtime input: {entry}")
         target = destination / entry
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1537,6 +1561,31 @@ def read_simple_yaml(path: Path) -> dict[str, str]:
 
 
 def parse_simple_yaml(text: str) -> dict[str, str]:
+    # Keep bootstrap previews available without installing PyYAML. Where
+    # available use the same YAML semantics as the running calendar.
+    try:
+        import yaml
+    except ImportError:
+        return parse_bootstrap_yaml(text)
+    try:
+        config = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        raise SystemExit("Cannot read calendar YAML. Check the existing configuration.") from None
+    if not isinstance(config, dict):
+        raise SystemExit("Calendar configuration must be a mapping")
+    values = {}
+    def flatten(mapping, prefix):
+        for key, value in mapping.items():
+            name = prefix + str(key)
+            if isinstance(value, dict):
+                flatten(value, name + ".")
+            elif value is not None:
+                values[name] = str(value)
+    flatten(config, "")
+    return values
+
+
+def parse_bootstrap_yaml(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     stack: list[tuple[int, str]] = []
     for raw in text.splitlines():

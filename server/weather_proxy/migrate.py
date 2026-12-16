@@ -253,6 +253,14 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
         forecast_slice_hours=int(candidate["weather"].get("forecastslicehours", 3)),
         forecast_lead_minutes=int(candidate["weather"].get("forecastleadminutes", 15)), token=token)
     adapter.forecast_from_payload(weather)
+    # Managed installations grant the calendar a separate restricted token.
+    # Check that exact identity before an irreversible configuration change.
+    display_token = read_environment(directory / "weather.env").get("WEATHER_PROXY_CALENDAR_TOKEN")
+    if display_token:
+        display = WeatherProxyService(url, metadata["location_id"], metric=adapter.metric,
+            num_hours=adapter.num_hours, forecast_slice_hours=adapter.forecast_slice_hours,
+            forecast_lead_minutes=adapter.forecast_lead_minutes, token=display_token)
+        display.fetch()
     unchanged()
     backup = source.with_name(source.name + ".direct-provider.bak")
     if backup.exists():
