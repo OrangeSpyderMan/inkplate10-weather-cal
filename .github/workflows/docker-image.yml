@@ -7,6 +7,8 @@ on:
   push:
     paths:
       - 'bin/install_server.py'
+      - 'bin/calendar_setup.py'
+      - 'bin/inkplate*.service'
       - 'bin/generate_version_manifest.py'
       - 'bin/install_proxmox'
       - 'bin/install_proxmox.py'
@@ -25,6 +27,8 @@ on:
   pull_request:
     paths:
       - 'bin/install_server.py'
+      - 'bin/calendar_setup.py'
+      - 'bin/inkplate*.service'
       - 'bin/generate_version_manifest.py'
       - 'bin/install_proxmox'
       - 'bin/install_proxmox.py'
@@ -67,6 +71,9 @@ jobs:
 
       - name: Build the Docker image
         run: |
+          mkdir -p server/config
+          printf 'private marker' >server/config/weather.env
+          printf 'private marker' >server/config/config.yaml.bak.1
           docker build . \
             --file Dockerfile \
             --tag "inkplate10-weather-cal:ci"
@@ -106,6 +113,9 @@ jobs:
             test ! -e server/weather_proxy
             test ! -e server/config/weather.env
             test ! -e server/weather/netatmo'
+          docker run --rm -w /srv/inkplate/server \
+            -v "$PWD/server/tests/test_proxy_calendar.py:/tests/test_proxy_calendar.py:ro" \
+            "$IMAGE" python3 -m unittest discover -s /tests -v
           docker run --rm -v "$PWD/server:/suite:ro" "$IMAGE" \
             python3 -m unittest discover -s /suite/tests -v
           if docker run --rm "$IMAGE" python3 -c 'import airium, selenium'; then

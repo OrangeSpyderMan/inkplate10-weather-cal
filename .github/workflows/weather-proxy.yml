@@ -69,7 +69,7 @@ jobs:
             -v "$RUNNER_TEMP/proxy-config:/config:ro" weatherproxy:ci
           trap 'docker rm -f proxy-ci >/dev/null 2>&1 || true' EXIT
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://localhost:18090/api/v1/health; then break; fi
+            if curl --fail --silent http://localhost:18090/api/v1/ready; then break; fi
             sleep 1
           done
           curl --fail http://localhost:18090/api/v1/locations
