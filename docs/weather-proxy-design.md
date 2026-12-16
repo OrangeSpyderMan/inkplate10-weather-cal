@@ -1,9 +1,8 @@
 # WeatherProxy design for 4.2
 
-Status: implementation in progress on `feature/weather-proxy`. See
-[running WeatherProxy](weather-proxy.md) for the implemented interfaces,
-deployment options, and current limitations. Direct weather event payload
-ingestion remains dependent on a real Netatmo station capture.
+**Historical design.** The [proxy-only migration](proxy-upgrade.md) supersedes
+the direct-provider compatibility requirement below. Current operation and
+deployment are documented in [running WeatherProxy](weather-proxy.md).
 
 WeatherProxy is a local service that obtains forecasts and observations from
 upstream weather providers, maintains normalized cached state for multiple

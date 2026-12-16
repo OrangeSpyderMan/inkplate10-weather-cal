@@ -7,7 +7,7 @@ LABEL org.opencontainers.image.title="WeatherProxy" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.source="https://github.com/OrangeSpyderMan/inkplate10-weather-cal"
-ENV WEATHER_PROXY_RELEASE=${VCS_REF} PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+ENV WEATHER_PROXY_BIND=0.0.0.0 WEATHER_PROXY_RELEASE=${VCS_REF} PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     WEATHER_PROXY_CONFIG=/config/weather-proxy.yaml
 WORKDIR /app
 COPY pyproject.toml proxy-constraints.txt /app/

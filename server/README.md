@@ -8,7 +8,7 @@ Example 1                  | Example 2                 | Example 3
 
 <img width="1044" alt="Screenshot 2023-05-17 at 01 07 53" src="https://github.com/chrisjtwomey/inkplate10-weather-cal/assets/5797356/e02e672b-7ad0-431d-8a29-c2740857a4d7">
 
-- Uses [AccuWeather](https://developer.accuweather.com/) or [OpenWeatherMap](https://openweathermap.org/api) APIs for weather data.
+- Uses [WeatherProxy](../docs/weather-proxy.md) for all forecasts and observations.
 - Uses Google's [StaticMaps API](https://developers.google.com/maps/documentation/maps-static/overview) to generate a static map of your area.
 - Uses [Pillow](https://pypi.org/project/pillow/) with
   [rough-py](https://github.com/cktlco/rough-py), to produce PNG images.
@@ -47,19 +47,14 @@ From the repository root, run:
 
 The installer walks through Docker Compose, Podman Compose, or native systemd
 installation, and links to the dedicated experimental Proxmox VE 9 installer.
-It uses the same defaults as the server code and example config: OpenWeatherMap
-v3, port `8080`, six forecast slots, a three-hour refresh interval, `825x1200`
-images, and MQTT disabled.
+New installs offer a local WeatherProxy or a connection to an existing one.
+Existing installations with direct provider credentials need the
+[installer migration](../docs/proxy-upgrade.md). The default display uses port
+8080, six slots, a three-hour refresh interval and 825×1200 images.
 
-It prompts for the server bind IP and port, location, weather API key, Google
-Static Maps API key, Google Static Maps Map ID, optional Netatmo credentials,
-optional MQTT weather publishing, optional MQTT diagnostic listening, and
-whether to start the service or container. Secrets are written outside
-committed YAML:
-
-- Docker or Podman: `.env` plus `server/config/config.yaml`
-- systemd: `/etc/inkplate/weather.env`,
-  `/srv/inkplate/server/config/config.yaml`, and `/srv/inkplate/inkplate_venv`
+Calendar configuration lives in `server/config/config.yaml`. Compose reads
+`.env`. Native systemd installs keep the configuration below `/srv/inkplate`,
+credentials under `/etc/inkplate` and the runtime under `/opt/inkplate/current`.
 
 For Compose installs, `.env` remains owner-only (`0600`) because it contains
 secrets. The generated YAML contains environment placeholders rather than
@@ -71,7 +66,7 @@ and daemon access. Podman expects either `podman compose` or `podman-compose`
 and supports rootless operation. Podman automatically layers
 `docker-compose.podman.yml` over the main Compose file so containers use the
 Podman-supported `journald` log driver instead of Docker's `local` driver and
-applies a private SELinux relabel (`:Z`) to the read-only config bind mount.
+applies a shared SELinux relabel (`:z`) to the read-only config bind mount.
 For both runtimes, the installer writes `INKPLATE_SERVER_PORT` and
 `INKPLATE_IMAGE` to `.env`. Compose uses the port for both the published host
 port and container target port.
@@ -80,12 +75,8 @@ Compose project's web container is already running there. If another process
 owns the port, choose a different Server port or stop the existing listener.
 Native systemd mode needs root privileges for package installation,
 `/srv/inkplate`, `/etc/inkplate/weather.env`, and systemd service management.
-It installs the Pillow renderer dependencies. A v4 application update removes
-the obsolete Selenium and Airium packages from the application virtualenv, but
-does not remove a system-wide Firefox package or Geckodriver binary left by a
-v3 install. Run it as root or as a user that can elevate with `sudo`, `doas`,
-or `run0`; the installer checks this before making system changes. Container
-modes validate their selected runtime before starting.
+Each native release gets a clean Python environment. Run the installer from a
+trusted checkout using root or a user with sudo, doas or run0.
 
 Use dry-run mode to preview actions:
 
@@ -157,7 +148,7 @@ all of the following checks pass.
 - The installed calendar uses `weatherproxy` at `localhost` or a literal
   IPv4 or IPv6 loopback address.
 - Both `weather-proxy-web` and `weather-proxy-worker` are running under
-  `weatherproxy` in the same installation directory.
+  their expected service accounts in the same installation directory.
 - The configured proxy responds successfully to `GET /api/v1/health`.
 
 | Choice | Effect |
@@ -167,7 +158,7 @@ all of the following checks pass.
 | `weather-proxy` | Update, restart and verify WeatherProxy, skipping all calendar changes. |
 
 The proxy installer reuses its configuration, environment file and database.
-It restarts both proxy services and allows 60 seconds for the services and
+It waits up to six minutes for the new worker to complete a cycle, then allows 60 seconds for the services and
 health endpoint to recover. A failed upgrade or health check stops the
 installer before it changes the calendar. The calendar restart prompt
 (`start_now`) controls only calendar services.
@@ -192,144 +183,15 @@ sudo journalctl -u inkplate-producer -u inkplate -u inkplate-diagnostics -f
 If Docker reports socket permission errors after adding a user to the `docker`
 group, start a new login session or run `newgrp docker` before retrying.
 
-### AccuWeather API
+### Weather data
 
-This provider follows AccuWeather's current Core Weather API contract, using
-HTTPS and Bearer authentication. It is covered by mocked contract tests but is
-not exercised against the live API in CI.
-
-In order to obtain an API Key, you will need to:
-
-1. Sign up to [developer.accuweather.com](https://developer.accuweather.com/).
-2. Select a Core Weather API plan and generate an API key.
-
-Make sure you update the config `weather.apikey` with your generated api key and update `weather.service` to `accuweather`.
-
-### OpenWeatherMapv3 API
-
-This is the API that has had the most testing.
-
-In order to obtain an API Key, you will need to sign up to OpenWeatherMap and [generate an API key](https://home.openweathermap.org/api_keys).
-
-The server samples the hourly forecast at local wall-clock boundaries. The
-spacing is configured with `weather.forecastslicehours`, defaulting to 3, so
-the default slots are midnight, 3am, 6am, 9am, and so on. Values that do not
-divide evenly into 24 still use exact spacing across day boundaries; for
-example, 7-hour slices move through the wall-clock hours over multiple days.
-The number of forecast slots is configured with `weather.num_hourly_forecasts`
-and is treated as an exact count. The example config uses 6, which is the
-recommended maximum for the current Inkplate 10 portrait layout. Larger values
-need layout tuning so the forecast row remains readable.
-
-`weather.forecastleadminutes` defaults to 15. It shifts the forecast selection
-cutoff forward before choosing slots, so an artifact rendered shortly before a
-slice boundary does not show that nearly expired slot after the Inkplate wakes.
-
-### OpenWeatherMapv4 API
-
-One Call API 4.0 is available as an opt-in provider:
-
-```yaml
-weather:
-  service: openweathermapv4
-  apikey: ${WEATHER_API_KEY}
-  num_hourly_forecasts: 6
-  forecastslicehours: 3
-  forecastleadminutes: 15
-  metric: true
-```
-
-The provider uses the v4 current, one-day timeline, and one-hour timeline
-endpoints. It follows hourly `next` links when necessary so the default six
-three-hour forecast slots are complete. OpenWeather requires a separate
-One Call by Call subscription for API 4.0; check its current pricing and free
-allowance before enabling this provider.
-
-If the daily timeline times out, the v4 client logs a warning, omits the
-daily temperature minimum and maximum, and continues fetching hourly data.
-This applies both to direct requests and to WeatherProxy. Current and hourly
-data are still required. Rate limits and authentication errors stop the fetch.
-
-The v4 client uses HTTPS for every page, including when a pagination link
-specifies HTTP. It accepts only the original OpenWeather host and endpoint
-and does not follow redirects.
-
-When the v4 current response contains weather alert IDs, the display shows a
-warning indicator and the normalized snapshot includes:
-
-```json
-{
-  "current": {
-    "alerts": {
-      "active": true,
-      "ids": ["alert-id"]
-    }
-  }
-}
-```
-
-This is provider-specific optional data. It is available from
-`GET /api/v1/weather`, the base MQTT weather topic, and the MQTT `/current`
-topic. The IDs identify alerts active for the current record; alert detail
-lookup is not currently performed.
-
-OpenWeatherMap v3 remains the default while v4 output is compared on real
-servers.
-
-### Realtime conditions source
-
-By default current conditions come from the configured forecast provider:
-
-```yaml
-current_conditions:
-  source: weather
-```
-
-You can overlay realtime Netatmo measurements while keeping the configured
-provider for icons, min/max temperature, and hourly forecasts:
-
-```yaml
-current_conditions:
-  source: netatmo
-  netatmo:
-    client_id: ${NETATMO_CLIENT_ID:-}
-    client_secret: ${NETATMO_CLIENT_SECRET:-}
-    refresh_token: ${NETATMO_REFRESH_TOKEN:-}
-    token_file: data/netatmo-token.json
-    device_id: ${NETATMO_DEVICE_ID:-} # optional; omit to use the first station
-    module_id: ${NETATMO_MODULE_ID:-} # optional temperature/humidity module
-    wind_module_id: ${NETATMO_WIND_MODULE_ID:-} # optional wind gauge
-    rain_module_id: ${NETATMO_RAIN_MODULE_ID:-} # optional rain gauge
-```
-
-The Netatmo integration uses the refresh token to request access tokens and
-stores refreshed token data in `token_file`. Temperature and humidity are read
-from `module_id`, or from the station when it is omitted. Optional wind and rain
-modules add normalized wind speed, gust, direction, current rain, one-hour
-rainfall, and 24-hour rainfall to the API and MQTT snapshot. The existing
-`current_temperature` configuration key remains accepted for migration, but new
-configurations should use `current_conditions`.
-
-### Provider interfaces
-
-Forecast providers implement the normalized `ForecastProvider` interface:
-
-- `fetch() -> ForecastData`
-
-Realtime providers implement `RealtimeProvider.get_current_conditions()` and
-return a partial `CurrentConditions` overlay. The supported provider boundary
-uses dataclasses for temperature, wind, rain, current conditions, hourly
-forecasts, and the complete forecast. Renderers and external API clients still
-receive the normalized schema `2.0` dictionary representation.
-
-Providers are registered in
-`weather/providers.py`, which keeps construction, supported names, and lazy
-imports in one place. OpenWeatherMap v2 is no longer registered; supported
-OpenWeatherMap providers are v3 and v4.
-
-Normalized wind measurements use `value` and `unit`, with optional `gust` and
-`direction`. Normalized rain measurements use `value` and `unit`, with optional
-`last_hour` and `last_24_hours`.
+[WeatherProxy](../docs/weather-proxy.md) owns OpenWeatherMap v3/v4,
+AccuWeather and Netatmo, including retries, rate limits and OAuth rotation.
+Use `weather.service: weatherproxy`. Configure the endpoint, token and location
+as shown in [the example](config/EXAMPLE_config.yaml). The calendar chooses
+slots from the returned forecast, according to the proxy sampling policy.
+Set `weather.num_hourly_forecasts: 0` to hide the panel. A missing forecast
+when slots were requested produces an explicit unavailable label.
 
 ### MQTT weather publishing
 
@@ -414,7 +276,9 @@ GET /api/v1/status
 GET /status
 ```
 
-The JSON endpoint reports refresh state and timestamps, provider names,
+Set `INKPLATE_STATUS_PASSWORD` in the web environment to enable the dashboard
+and detailed status API. Authenticate as `operator` over HTTPS. Both return
+404 when disabled. The JSON endpoint reports refresh state and timestamps, provider names,
 artifact readiness, MQTT publication state, runtime metadata, and the latest
 sanitized error. The HTML dashboard polls that endpoint every 10 seconds.
 Status data never includes provider credentials, tokens, or tracebacks.
@@ -522,31 +386,11 @@ the SD card or in an embedded firmware configuration.
 
 ### Secrets
 
-Config values can reference environment variables with `${VARIABLE_NAME}`. Use `${VARIABLE_NAME:-default}` when the value is optional or when a provider is configured but not currently selected.
-
-This lets you keep committed YAML files free of secrets and inject sensitive values from the runtime environment. In GitHub Actions, store those values as repository or environment secrets and pass them to the relevant step with `env:`. For local Docker runs, use an ignored `.env` file or shell environment variables.
-
-The expected runtime environment variable names are documented in
-`.env.example` and listed here for container UIs that require values to be added
-manually:
-
-```text
-WEATHER_API_KEY
-GOOGLE_API_KEY
-GOOGLE_STATICMAPS_MAPID
-NETATMO_CLIENT_ID
-NETATMO_CLIENT_SECRET
-NETATMO_REFRESH_TOKEN
-NETATMO_DEVICE_ID
-NETATMO_MODULE_ID
-NETATMO_WIND_MODULE_ID
-NETATMO_RAIN_MODULE_ID
-```
-
-Empty runtime values do not satisfy required config placeholders such as
-`${WEATHER_API_KEY}`. Required values must be provided by the runtime
-environment. Optional placeholders such as `${NETATMO_CLIENT_ID:-}` continue to
-expand to an empty string when unset.
+Use the placeholders in [the example environment](../.env.example). Keep
+provider API keys and Netatmo credentials in WeatherProxy. Give the calendar
+a scoped token and supply Google settings to the producer. Configure the web
+process with `INKPLATE_STATUS_PASSWORD` only if its dashboard is needed.
+See [role isolation and migration](../docs/proxy-upgrade.md).
 
 ### Output dimensions
 
@@ -658,7 +502,8 @@ cp server/config/EXAMPLE_config.yaml server/config/config.yaml
 python3 -m pip install -r server/requirements.txt
 ```
 
-Edit `server/config/config.yaml` before starting the server. At minimum, set the weather provider, API keys, Google Static Maps Map ID, and location. Environment variable placeholders such as `${WEATHER_API_KEY}` are expanded at runtime.
+Edit `server/config/config.yaml` and set the proxy address, location ID,
+calendar token and Google Maps settings. Start WeatherProxy first.
 
 By default the server looks for config in:
 
@@ -733,29 +578,13 @@ passes the values into the container:
 cp .env.example .env
 ```
 
-Then edit `.env`:
+Set the Google settings and calendar token in `.env`. Use a URL reachable
+from the container. A separate Compose project needs a shared network or a
+reachable proxy host. The installer sets up networking for standalone mode.
 
-```bash
-WEATHER_API_KEY=...
-GOOGLE_API_KEY=...
-GOOGLE_STATICMAPS_MAPID=...
-
-# Optional, only when current_conditions.source is netatmo
-NETATMO_CLIENT_ID=
-NETATMO_CLIENT_SECRET=
-NETATMO_REFRESH_TOKEN=
-NETATMO_DEVICE_ID=
-NETATMO_MODULE_ID=
-NETATMO_WIND_MODULE_ID=
-NETATMO_RAIN_MODULE_ID=
-```
-
-Compose runs separate `inkplate` web, `producer`, and `diagnostics` services.
-They mount `server/config` read-only and share mutable runtime data in the named
-`inkplate-data` volume. The Docker example sets the
-Netatmo token file to `data/netatmo-token.json` so refreshed tokens survive
-container replacement. Compose requires explicit values for
-`WEATHER_API_KEY`, `GOOGLE_API_KEY`, and `GOOGLE_STATICMAPS_MAPID`.
+Compose mounts the calendar configuration file read-only. The producer
+writes `inkplate-data` and the listener writes `inkplate-diagnostics`.
+The web container mounts both volumes read-only.
 
 ### Container MQTT broker
 
@@ -1040,7 +869,7 @@ sudo ./bin/deploy_proxmox_oci \
 ```
 
 The deployer refuses an answers file readable by group or other users because
-it contains API credentials and may contain Netatmo tokens.
+it contains private configuration and API credentials.
 
 Every new deployment receives a random six-character base-36 MQTT instance ID.
 Advanced setup can edit it, and `--mqtt-instance-id ID` supplies it directly.
@@ -1134,10 +963,8 @@ with:
   the file available as `/srv/inkplate/server/config/config.yaml`
 - persistent storage mounted at `/srv/inkplate/server/data`
 
-Fill in at least `WEATHER_API_KEY`, `GOOGLE_API_KEY`, and
-`GOOGLE_STATICMAPS_MAPID`; leave Netatmo values empty unless
-`current_conditions.source` is set to `netatmo`. The supported variable names
-are listed in `.env.example`.
+Set the Google Maps credentials and `WEATHER_PROXY_TOKEN` using `.env.example`.
+Point the calendar at a reachable WeatherProxy location.
 
 Do not mount a directory over `/srv/inkplate/server`; that path contains the
 application code copied into the image. Mount only the config directory and data
