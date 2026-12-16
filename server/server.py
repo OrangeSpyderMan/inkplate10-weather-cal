@@ -78,6 +78,8 @@ def run():
         return 0
 
     settings = ProducerConfig.from_config(config)
+    if os.environ.get("INKPLATE_GROUP_READ") == "1":
+        artifact_store.share_existing_outputs(settings.output_profiles)
     log.info(
         "Producer refresh interval: %s seconds (from %s)",
         settings.refresh_seconds,
