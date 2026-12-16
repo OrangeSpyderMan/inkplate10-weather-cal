@@ -35,9 +35,7 @@ def main():
     if args.command in ("serve", "prepare-web", "worker", "webhooks", "register-webhook"):
         store = open_storage(config["storage"])
         cache = Path(config["storage"]["path"])
-        native_vault = cache.parent.parent / "private/tokens.sqlite3"
-        default_vault = native_vault if native_vault.is_file() else cache.with_suffix(".tokens.sqlite3")
-        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(default_vault))
+        private = os.environ.setdefault("WEATHER_PROXY_TOKEN_PATH", str(cache.with_suffix(".tokens.sqlite3")))
         if Path(private).resolve() == cache.resolve():
             parser.error("Token storage must be separate from the shared cache")
         store.migrate_tokens(open_storage({"path": private}))

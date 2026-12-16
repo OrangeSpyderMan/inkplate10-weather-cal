@@ -243,6 +243,19 @@ weather-proxy register-webhook --account netatmo --config weather-proxy.yaml \
   --url https://weather.example.net/api/v1/integrations/netatmo/webhook
 ```
 
+For a native installation, run these operations as the worker user from
+the installation directory. Use the same environment as the worker so the
+registration command reads and updates its rotating token.
+
+```sh
+cd /srv/weatherproxy
+export WEATHER_PROXY_ENV_FILE="$PWD/weather.env"
+export WEATHER_PROXY_STORAGE_PATH="$PWD/data/weather-proxy.sqlite3"
+export WEATHER_PROXY_SHARED_CACHE="$WEATHER_PROXY_STORAGE_PATH"
+export WEATHER_PROXY_TOKEN_PATH="$PWD/private/tokens.sqlite3"
+./venv/bin/weather-proxy webhooks --account netatmo --config weather-proxy.yaml
+```
+
 Restart the worker afterward. Registration uses `/webhooks/v1/` and does not
 replace or delete other integrations' registrations. Automatic developer-portal
 registration is an alternative, with Netatmo's reauthorization requirements.
