@@ -85,6 +85,16 @@ def validate(config):
             source["stale_minutes"] = positive(source.get("stale_minutes", 30), "stale_minutes")
     if config.get("api_token") and not isinstance(config["api_token"], str):
         raise ValueError("api_token must be a string")
+    access = config.get("calendar_access")
+    if access is not None:
+        if not isinstance(access, dict) or not config.get("api_token"):
+            raise ValueError("Scoped calendar access also requires a private api_token")
+        if (not isinstance(access.get("token"), str) or not access["token"]
+                or access["token"] == config["api_token"]):
+            raise ValueError("Use a distinct calendar token")
+        if not isinstance(access.get("locations"), list) or not all(
+                name in locations for name in access["locations"]):
+            raise ValueError("Invalid calendar access locations")
     return config
 
 
@@ -135,7 +145,7 @@ def load_environment(path):
 
 def web_configuration(config):
     """Only public routing metadata, API auth and webhook verification material."""
-    result = {key: config[key] for key in ("locations", "server", "api_token", "storage") if key in config}
+    result = {key: config[key] for key in ("locations", "server", "api_token", "calendar_access", "storage") if key in config}
     result["accounts"] = {}
     for name, account in config["accounts"].items():
         if account["provider"] == "netatmo":

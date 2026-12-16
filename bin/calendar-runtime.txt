@@ -68,7 +68,6 @@ server/views/status/index.html
 server/views/status/status.css
 server/views/status/status.js
 server/weather/__init__.py
-server/weather/http.py
 server/weather/models.py
 server/weather/selection.py
 server/weather/service.py

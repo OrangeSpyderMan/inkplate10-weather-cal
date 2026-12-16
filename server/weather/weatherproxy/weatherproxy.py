@@ -2,10 +2,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from .. import http
+import requests as http
 from ..models import ForecastData
 from ..selection import even_select
 from ..service import ForecastUnavailable, ProviderConfigurationError
+
+
+DISPLAY_FIELDS = frozenset(("temperature", "humidity", "wind", "rain", "icon", "alerts"))
 
 
 def fresh_observations(data):
@@ -14,7 +17,7 @@ def fresh_observations(data):
     for field, metadata in data.get("measurement_metadata", {}).items():
         if metadata.get("kind") != "observation" or metadata.get("stale") is not False:
             continue
-        if field in data["current"]:
+        if field in DISPLAY_FIELDS and field in data["current"]:
             current[field] = data["current"][field]
     if "temperature" in current:
         # The proxy overlays station temperature on forecast daily extremes.
@@ -95,7 +98,7 @@ class WeatherProxyService:
         # Older proxies could mark an overlay stale without removing its value.
         metadata = data.get("measurement_metadata", {})
         current = {key: value for key, value in data["current"].items()
-                   if not (metadata.get(key, {}).get("kind") == "observation"
+                   if key in DISPLAY_FIELDS and not (metadata.get(key, {}).get("kind") == "observation"
                            and metadata[key].get("stale"))}
         if "temperature" not in current and "temperature" in data["current"]:
             raise ForecastUnavailable("WeatherProxy station expired", fresh_observations(data))

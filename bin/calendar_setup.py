@@ -94,8 +94,11 @@ def provision(*, root, native, work, source, env, proxy_url, compose, managed, m
                     kwargs["token_path"] = token
             plan = build_plan(source, **kwargs)
         # Provider credentials are never needed by a browser or renderer.
-        token = plan["secrets"].get("WEATHER_PROXY_TOKEN") or secrets.token_urlsafe(32)
-        plan["secrets"]["WEATHER_PROXY_TOKEN"] = token
+        token = secrets.token_urlsafe(32)
+        plan["secrets"]["WEATHER_PROXY_TOKEN"] = secrets.token_urlsafe(32)
+        plan["secrets"]["WEATHER_PROXY_CALENDAR_TOKEN"] = token
+        plan["proxy"]["calendar_access"] = {
+            "token": "${WEATHER_PROXY_CALENDAR_TOKEN}", "locations": [options["location_id"]]}
         plan["proxy"]["api_token"] = "${WEATHER_PROXY_TOKEN}"
         plan["proxy"]["server"]["host"] = "127.0.0.1" if native else "0.0.0.0"
         plan["calendar"]["weather"]["token"] = "${WEATHER_PROXY_TOKEN}"
@@ -106,7 +109,7 @@ def provision(*, root, native, work, source, env, proxy_url, compose, managed, m
             raise ValueError("A different installation already owns this migration plan")
         if metadata["location_id"] != options["location_id"]:
             raise ValueError("Resume with the original location ID")
-        token = read_environment(plan_dir / "weather.env")["WEATHER_PROXY_TOKEN"]
+        token = read_environment(plan_dir / "weather.env")["WEATHER_PROXY_CALENDAR_TOKEN"]
         print("Resuming the existing plan. Preserving proxy credentials and cached observations.")
     if native:
         command = [sys.executable, str(root / "bin/install_weather_proxy.py"), "--mode", "systemd",

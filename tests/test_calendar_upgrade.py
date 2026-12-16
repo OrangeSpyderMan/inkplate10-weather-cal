@@ -75,7 +75,10 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(result["outputs"], self.calendar["outputs"])
         self.assertEqual(result["weather"]["url"], self.args["proxy_url"])
         self.assertNotIn(token, self.source.read_text())
-        self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer " + token)
+        admin = read_environment(self.work / "proxy/weather.env")["WEATHER_PROXY_TOKEN"]
+        self.assertNotEqual(token, admin)
+        self.assertNotIn(admin, self.env.read_text())
+        self.assertEqual(self.get.call_args.kwargs["headers"]["Authorization"], "Bearer " + admin)
 
     def test_native_migration_reads_rotation_after_stop(self):
         self.calendar["current_conditions"] = {"source": "netatmo", "netatmo": {

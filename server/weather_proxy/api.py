@@ -7,7 +7,7 @@ import os
 import re
 import time
 
-from flask import Flask, abort, jsonify, request
+from flask import Flask, abort, g, jsonify, request
 
 from .config import load_config, validate
 from .state import compose, convert_units, public_location, location_signature
@@ -24,9 +24,17 @@ def create_app(config=None, store=None, clock=time.time):
     def authorize():
         if request.path in ("/api/v1/health", "/api/v1/ready", "/api/v1/integrations/netatmo/webhook"):
             return
+        header = request.headers.get("Authorization", "").encode()
         token = config.get("api_token")
-        if token and not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
+        g.permitted = None
+        if not token or hmac.compare_digest(header, f"Bearer {token}".encode()):
+            return
+        access = config.get("calendar_access")
+        if not access or not hmac.compare_digest(header, f"Bearer {access['token']}".encode()):
             abort(401)
+        g.permitted = access["locations"]
+        if request.endpoint not in ("locations", "weather"):
+            abort(403)
 
     @app.get("/api/v1/health")
     def health():
@@ -45,10 +53,11 @@ def create_app(config=None, store=None, clock=time.time):
     @app.get("/api/v1/locations")
     def locations():
         return conditional({"locations": [public_location(name, location)
-                            for name, location in config["locations"].items()]})
+                            for name, location in config["locations"].items()
+                            if g.permitted is None or name in g.permitted]})
 
     def location_data(name):
-        if name not in config["locations"]:
+        if name not in config["locations"] or (g.permitted is not None and name not in g.permitted):
             abort(404)
         document = store.get(f"weather/{name}")
         if document is None:
@@ -69,7 +78,16 @@ def create_app(config=None, store=None, clock=time.time):
 
     @app.get("/api/v1/locations/<name>/weather")
     def weather(name):
-        return conditional(location_data(name))
+        data = location_data(name)
+        if g.permitted is not None:
+            data.pop("observations", None)
+            data.pop("configuration", None)
+            visible = {"temperature", "humidity", "wind", "rain", "icon", "alerts"}
+            data["current"] = {k: v for k, v in data["current"].items() if k in visible}
+            data["measurement_metadata"] = {
+                k: {key: value for key, value in item.items() if key != "module_id"}
+                for k, item in data["measurement_metadata"].items() if k in visible}
+        return conditional(data)
 
     @app.get("/api/v1/locations/<name>/observations")
     def observations(name):
@@ -127,5 +145,7 @@ def create_app(config=None, store=None, clock=time.time):
 def conditional(payload):
     response = jsonify(payload)
     response.cache_control.no_cache = True
+    response.cache_control.private = True
+    response.vary.add("Authorization")
     response.set_etag(hashlib.sha256(response.get_data()).hexdigest())
     return response.make_conditional(request)

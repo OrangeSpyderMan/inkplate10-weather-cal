@@ -333,6 +333,20 @@ class ProxyTests(StorageTests):
         self.assertEqual(caught.exception.retry_after, 120)
         response.close.assert_called_once()
 
+    def test_calendar_token_only_returns_selected_display_data(self):
+        self.config.update(api_token="private", calendar_access={"token": "display", "locations": ["landry"]})
+        self.worker.tick()
+        headers = {"Authorization": "Bearer display"}
+        locations = self.client.get("/api/v1/locations", headers=headers).json["locations"]
+        self.assertEqual([item["id"] for item in locations], ["landry"])
+        data = self.client.get("/api/v1/locations/landry/weather", headers=headers).json
+        self.assertEqual(data["current"]["temperature"]["value"], 12.4)
+        self.assertNotIn("observations", data)
+        self.assertNotIn("module_id", json.dumps(data))
+        for route, status in (("locations/home/weather", 404), ("locations/landry/observations", 403),
+                              ("status", 403)):
+            self.assertEqual(self.client.get("/api/v1/" + route, headers=headers).status_code, status)
+
     def test_api_auth_does_not_bypass_webhook_signature(self):
         self.config["api_token"] = "local-token"
         self.assertEqual(self.client.get("/api/v1/locations").status_code, 401)
