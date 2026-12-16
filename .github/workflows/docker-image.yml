@@ -17,6 +17,8 @@ on:
       - 'bin/install_remote'
       - 'bin/install_remote.py'
       - 'server/**'
+      - 'pyproject.toml'
+      - 'proxy-constraints.txt'
       - 'tests/**'
       - 'Dockerfile'
       - 'bin/calendar-runtime.txt'
@@ -37,6 +39,8 @@ on:
       - 'bin/install_remote'
       - 'bin/install_remote.py'
       - 'server/**'
+      - 'pyproject.toml'
+      - 'proxy-constraints.txt'
       - 'tests/**'
       - 'Dockerfile'
       - 'bin/calendar-runtime.txt'
@@ -46,6 +50,27 @@ on:
       - '.github/workflows/docker-image.yml'
 
 jobs:
+  python-tests:
+    name: Python ${{ matrix.python-version }} tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14', '3.15']
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install calendar and WeatherProxy dependencies
+        run: |
+          python -m pip install -c proxy-constraints.txt -r server/requirements.txt .
+          python -m pip check
+      - name: Test installer helpers
+        run: python -m unittest discover -s tests -v
+      - name: Test calendar and WeatherProxy
+        run: python -m unittest discover -s server/tests -v
+
   build:
     runs-on: ubuntu-latest
 
@@ -53,11 +78,6 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           fetch-depth: 0
-
-      - name: Test installer helpers
-        run: |
-          python3 -m pip install 'PyYAML>=6,<7' 'requests>=2.32,<3'
-          python3 -m unittest discover -s tests -v
 
       - name: Generate version manifest
         run: python3 bin/generate_version_manifest.py
