@@ -34,7 +34,20 @@ def resolve_config_path():
     raise SystemExit(1)
 
 
-def load_config():
+def load_config(role="producer"):
     config_path = resolve_config_path()
     with config_path.open(encoding="utf-8") as config_file:
-        return config_path, expand_env_vars(yaml.safe_load(config_file))
+        raw = yaml.safe_load(config_file)
+    # Resolve only the environment variables needed by this process.
+    if role != "producer":
+        raw.pop("google", None)
+    if role == "diagnostics":
+        raw.pop("weather", None)
+    for section in ("current_temperature", "current_conditions"):
+        if section in raw:
+            raw[section] = {"source": (raw[section] or {}).get("source", "weather")}
+    mqtt = raw.get("mqtt") or {}
+    for key in ("weather", "diagnostics"):
+        if role != {"weather": "producer", "diagnostics": "diagnostics"}[key]:
+            mqtt.pop(key, None)
+    return config_path, expand_env_vars(raw)

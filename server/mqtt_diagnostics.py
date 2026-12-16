@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
+from mqtt_identity import configure_transport
 from redaction import exception_text
 
 
@@ -35,6 +36,7 @@ class MqttDiagnosticListener:
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id=self.client_id,
         )
+        configure_transport(self.client, "diagnostics")
         self.client.on_connect = self._on_connect
         self.client.on_connect_fail = self._on_connect_fail
         self.client.on_disconnect = self._on_disconnect
@@ -96,7 +98,8 @@ class MqttDiagnosticListener:
         if message.retain:
             return
 
-        value = message.payload.decode(errors="replace")
+        raw = message.payload[:MAX_DIAGNOSTIC_MESSAGE_LENGTH]
+        value = "".join(c if c.isprintable() else " " for c in raw.decode(errors="replace"))
         self.client_log.info(value)
         if self.store is None:
             return
@@ -108,7 +111,7 @@ class MqttDiagnosticListener:
                     "received_at": self.now().isoformat(),
                     "topic": getattr(message, "topic", self.topic),
                     "message": value[:MAX_DIAGNOSTIC_MESSAGE_LENGTH],
-                    "truncated": len(value)
+                    "truncated": len(message.payload)
                     > MAX_DIAGNOSTIC_MESSAGE_LENGTH,
                 },
                 limit=MAX_RECENT_DIAGNOSTICS,

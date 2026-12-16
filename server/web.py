@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -77,38 +79,75 @@ def _producer_problem(store):
 
 
 def register_routes(app):
-    def proxy_response(path):
-        url = os.environ.get("WEATHER_PROXY_URL")
-        if not url:
+    @app.before_request
+    def operator_access():
+        if request.endpoint not in ("server_status", "status_page", "status_css", "status_js"):
+            return None
+        password = os.environ.get("INKPLATE_STATUS_PASSWORD")
+        if not password:
             abort(404)
+        auth = request.authorization
+        if not (auth and auth.type == "basic" and auth.username == "operator"
+                and hmac.compare_digest((auth.password or "").encode(), password.encode())):
+            return "", 401, {"WWW-Authenticate": 'Basic realm="WeatherCal operator"'}
+
+    def public_fields(value, fields):
+        return {key: value[key] for key in fields if key in value and
+                isinstance(value[key], (str, float, int, bool))}
+
+    def proxy_response(name=None):
+        url = os.environ.get("WEATHER_PROXY_URL")
+        allowed = set(json.loads(os.environ.get("INKPLATE_VIEW_LOCATIONS", "[]")))
+        if not url or not allowed or (name is not None and name not in allowed):
+            abort(404)
+        path = "locations" if name is None else f"locations/{quote(name, safe='')}/weather"
         token = os.environ.get("WEATHER_PROXY_TOKEN")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        if request.headers.get("If-None-Match"):
-            headers["If-None-Match"] = request.headers["If-None-Match"]
+        units = request.args.get("units", "metric")
+        if units not in ("metric", "imperial"):
+            abort(400)
         try:
             upstream = requests.get(f"{url.rstrip('/')}/api/v1/{path}", headers=headers,
-                                    params={"units": request.args.get("units", "metric")}, timeout=10)
+                                    params={"units": units}, timeout=10, allow_redirects=False)
             try:
-                if upstream.status_code not in (200, 304):
+                if upstream.status_code != 200:
                     return jsonify(error="WeatherProxy unavailable"), 503
-                response = app.response_class(upstream.content, status=upstream.status_code,
-                                              mimetype="application/json")
-                for key in ("ETag", "Cache-Control"):
-                    if key in upstream.headers:
-                        response.headers[key] = upstream.headers[key]
-                return response
+                data = json.loads(upstream.content)
             finally:
                 upstream.close()
-        except requests.RequestException:
+            if name is None:
+                payload = {"locations": [
+                    public_fields(loc, ("id", "name", "latitude", "longitude"))
+                    for loc in data["locations"] if loc["id"] in allowed]}
+            else:
+                if data["location"]["id"] != name:
+                    raise ValueError("Wrong location")
+                current = data["current"]
+                visible = public_fields(current, ("humidity",))
+                for field in ("temperature", "wind"):
+                    if current.get(field):
+                        visible[field] = public_fields(current[field], ("value", "unit"))
+                payload = {
+                    "current": visible, "forecast": public_fields(data["forecast"], ("stale",)),
+                    "measurement_metadata": {
+                        key: public_fields(value, ("observed_at", "stale"))
+                        for key, value in data["measurement_metadata"].items() if key in visible},
+                }
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
             return jsonify(error="WeatherProxy unavailable"), 503
+        response = jsonify(payload)
+        response.cache_control.private = True
+        response.cache_control.no_cache = True
+        response.set_etag(hashlib.sha256(response.get_data()).hexdigest())
+        return response.make_conditional(request)
 
     @app.get("/api/v1/locations")
     def proxy_locations():
-        return proxy_response("locations")
+        return proxy_response()
 
     @app.get("/api/v1/locations/<name>/weather")
     def proxy_weather(name):
-        return proxy_response(f"locations/{quote(name, safe='')}/weather")
+        return proxy_response(name)
 
     @app.get("/api/v1/health")
     def health():
@@ -185,7 +224,9 @@ def register_routes(app):
             ),
         }
         try:
-            diagnostic_artifact = store.read_diagnostic()
+            diagnostic_artifact = ArtifactStore(
+                os.environ.get("INKPLATE_DIAGNOSTICS_DIR", store.root)
+            ).read_diagnostic()
         except (OSError, TypeError, json.JSONDecodeError):
             diagnostic_artifact = {}
         diagnostics = diagnostic_artifact.get("diagnostics", [])

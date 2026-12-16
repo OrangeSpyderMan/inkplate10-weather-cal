@@ -42,7 +42,17 @@ class WebAppTests(unittest.TestCase):
             default_output_profile=DEFAULT_OUTPUT_PROFILE,
         )
         self.app.config["TESTING"] = True
+        status_password = mock.patch.dict("os.environ", INKPLATE_STATUS_PASSWORD="test")
+        status_password.start()
+        self.addCleanup(status_password.stop)
         self.client = self.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Basic b3BlcmF0b3I6dGVzdA=="
+
+    def test_operator_access(self):
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get("/api/v1/status").status_code, 401)
+        with mock.patch.dict("os.environ", INKPLATE_STATUS_PASSWORD=""):
+            self.assertEqual(self.client.get("/status").status_code, 404)
 
     def tearDown(self):
         self.temporary_dir.cleanup()

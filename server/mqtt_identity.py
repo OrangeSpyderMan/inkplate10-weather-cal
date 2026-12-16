@@ -21,3 +21,14 @@ def mqtt_client_id(role, instance_id=None):
         )
     prefix = "inkplate-diag" if role == "diagnostics" else "inkplate-weather"
     return f"{prefix}.{value}"
+
+
+def configure_transport(client, role):
+    """Use separate credentials for the snapshot publisher and device listener."""
+    import os
+    prefix = f"MQTT_{role.upper()}_"
+    username = os.environ.get(prefix + "USERNAME")
+    if username:
+        client.username_pw_set(username, os.environ.get(prefix + "PASSWORD"))
+    if os.environ.get(prefix + "TLS", "").lower() in ("1", "true", "yes"):
+        client.tls_set()

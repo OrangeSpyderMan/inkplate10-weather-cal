@@ -122,18 +122,31 @@ class CalendarProxyTests(unittest.TestCase):
 
     def test_browser_forwarding_uses_private_token_and_conditional_headers(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {
-                "WEATHER_PROXY_URL": "http://proxy:8090", "WEATHER_PROXY_TOKEN": "private-token"}):
+                "WEATHER_PROXY_URL": "http://proxy:8090", "WEATHER_PROXY_TOKEN": "private-token",
+                "INKPLATE_VIEW_LOCATIONS": '["landry"]'}):
             app = create_app(data_dir=temporary)
             response = mock.Mock(status_code=200, headers={"ETag": '"revision"'})
-            response.content = json.dumps({"locations": [{"id": "landry"}]}).encode()
+            response.content = json.dumps({"locations": [{"id": "landry"}, {"id": "private"}]}).encode()
             with mock.patch("web.requests.get", return_value=response) as get:
                 result = app.test_client().get("/api/v1/locations", headers={"If-None-Match": '"previous"'})
-            self.assertEqual(result.json, {"locations": [{"id": "landry"}]})
-            self.assertEqual(result.headers["ETag"], '"revision"')
-            self.assertEqual(get.call_args.kwargs["headers"], {
-                "Authorization": "Bearer private-token", "If-None-Match": '"previous"'})
-            self.assertNotIn("private-token", result.get_data(as_text=True))
-            response.close.assert_called_once()
+                self.assertEqual(result.json, {"locations": [{"id": "landry"}]})
+                self.assertNotEqual(result.headers["ETag"], '"revision"')
+                self.assertEqual(get.call_args.kwargs["headers"], {
+                    "Authorization": "Bearer private-token"})
+                self.assertNotIn("private-token", result.get_data(as_text=True))
+                response.close.assert_called_once()
+                client = app.test_client()
+                self.assertEqual(client.get("/api/v1/locations/private/weather").status_code, 404)
+                get.assert_called_once()
+                self.assertEqual(client.get("/api/v1/locations", headers={
+                    "If-None-Match": result.headers["ETag"]}).status_code, 304)
+                data = self.payload()
+                data["observations"] = [{"device_id": "private"}]
+                data["measurement_metadata"]["temperature"]["module_id"] = "private"
+                response.content = json.dumps(data).encode()
+                public = client.get("/api/v1/locations/landry/weather")
+                self.assertNotIn(b"private", public.data)
+                self.assertEqual(public.json["current"]["temperature"]["value"], 8)
 
 
 
