@@ -49,11 +49,15 @@ def terminate(processes):
 
 def main():
     load_environment()
-    producer = subprocess.Popen([sys.executable, str(SERVER_DIR / "server.py")])
-    web = subprocess.Popen([sys.executable, str(SERVER_DIR / "web_server.py")])
-    diagnostics = subprocess.Popen(
-        [sys.executable, str(SERVER_DIR / "mqtt_diagnostics_server.py")]
-    )
+    def start(script, allowed):
+        protected = ("GOOGLE_", "WEATHER_", "NETATMO_", "INKPLATE_STATUS_", "MQTT_")
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(protected) or k.startswith(allowed)}
+        return subprocess.Popen([sys.executable, str(SERVER_DIR / script)], env=env)
+
+    producer = start("server.py", ("GOOGLE_", "WEATHER_PROXY_", "MQTT_WEATHER_"))
+    web = start("web_server.py", ("WEATHER_PROXY_", "INKPLATE_STATUS_"))
+    diagnostics = start("mqtt_diagnostics_server.py", ("MQTT_DIAGNOSTICS_",))
     processes = [producer, web, diagnostics]
 
     def stop(signum, frame):

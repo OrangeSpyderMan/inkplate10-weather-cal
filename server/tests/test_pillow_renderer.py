@@ -48,7 +48,7 @@ class PillowCalendarRendererTests(unittest.TestCase):
 
     def test_renders_netatmo_rainfall_over_the_past_hour(self):
         canvas = CalendarCanvas(825, 1200, supersample=1)
-        netatmo = {"source": "netatmo", "value": 0.2, "live": True}
+        netatmo = {"rate_basis": "instantaneous", "value": 0.2, "live": True}
         cases = (
             ({**netatmo, "last_hour": 2.5}, "2.5", True),
             ({**netatmo, "last_hour": 9.9}, "9.9", True),
@@ -65,6 +65,12 @@ class PillowCalendarRendererTests(unittest.TestCase):
                 circle.assert_called_once_with(
                     (94, 318), expected_value, "mm/h", live=expected_live,
                 )
+
+    def test_intentionally_hidden_forecast_skips_unavailable_label(self):
+        canvas = CalendarCanvas(825, 1200)
+        with patch.object(canvas, "_forecast") as forecast:
+            canvas.render({}, [], None, pathlib.Path("missing-map.png"), show_forecast=False)
+            forecast.assert_not_called()
 
     def test_empty_forecast_has_an_explicit_label(self):
         canvas = CalendarCanvas(825, 1200, supersample=1)

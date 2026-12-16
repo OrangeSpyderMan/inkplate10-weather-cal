@@ -73,6 +73,21 @@ class StorageTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_web_configuration_and_token_migration(self):
+        from weather_proxy.config import web_configuration
+        web = validate(web_configuration(validate(configuration())))
+        self.assertNotIn("private-key", json.dumps(web))
+        self.assertNotIn("private-refresh", json.dumps(web))
+        self.assertIn("private-secret", json.dumps(web))
+        self.store.put("tokens/station", {"refresh_token": "latest"})
+        private = SQLiteStorage(self.path.with_suffix(".private"))
+        self.store.migrate_tokens(private)
+        self.assertEqual(private.get("tokens/station")["value"]["refresh_token"], "latest")
+        self.assertFalse(self.store.scan("tokens/"))
+        private.put("tokens/station", {"refresh_token": "rotated"})
+        self.store.migrate_tokens(private)
+        self.assertEqual(private.get("tokens/station")["value"]["refresh_token"], "rotated")
+
     def test_revision_restart_and_isolation(self):
         self.assertEqual(self.store.put("weather/a", {"current": 1}), 1)
         self.assertEqual(self.store.put("weather/a", {"current": 2}), 2)
@@ -197,10 +212,24 @@ class ProxyTests(StorageTests):
         self.now += 1900
         old = self.client.get("/api/v1/locations/landry/weather").json
         self.assertFalse(old["current"]["temperature"]["live"])
+        self.assertEqual(old["current"]["temperature"]["value"], 10)
+        self.assertNotIn("humidity", old["current"])
+        self.assertTrue(old["observations"][0]["measurements"]["temperature"]["stale"])
+        self.assertEqual(old["measurement_metadata"]["temperature"]["kind"], "forecast")
         self.worker.tick()
         current = self.client.get("/api/v1/locations/landry/weather").json
         self.assertEqual(current["current"]["temperature"]["value"], 10)
         self.assertEqual(current["measurement_metadata"]["temperature"]["kind"], "forecast")
+
+    def test_unpublished_forecast_cannot_mix_with_last_published_observations(self):
+        self.worker.tick()
+        record = self.store.get("forecast/landry")["value"]
+        record["current"]["temperature"]["value"] = 99
+        self.store.put("forecast/landry", record)
+        self.now += 1900
+        reply = self.client.get("/api/v1/locations/landry/weather").json
+        self.assertEqual(reply["current"]["temperature"]["value"], 10)
+        self.assertNotIn("_baseline", reply)
 
     def test_upstream_failures_keep_cached_state_and_backoff_hides_secrets(self):
         self.worker.tick()
@@ -221,7 +250,7 @@ class ProxyTests(StorageTests):
         responses = [mock.Mock(status_code=200), requests.ReadTimeout("private-key")]
         with (
             mock.patch("weather.http.requests.get", side_effect=responses),
-            mock.patch("weather.http.time.monotonic", side_effect=[1, 2, 3, 23]),
+            mock.patch("weather.http.time.monotonic", side_effect=[0, 1, 2, 3, 23]),
             self.assertLogs("weather_proxy.worker", "WARNING") as logs,
         ):
             self.worker.job("forecast/landry", "owm", 900, operation)
@@ -283,6 +312,25 @@ class ProxyTests(StorageTests):
             self.worker.guard("owm")
         self.assertEqual(caught.exception.retry_after, 7200)
 
+    def test_short_window_denial_does_not_spend_long_window(self):
+        self.config["accounts"]["owm"].update(requests_per_hour=2, requests_per_10_seconds=1)
+        self.worker.guard("owm")
+        self.now += 1
+        self.worker.job("a", "owm", 60, lambda: self.worker.guard("owm"))
+        self.assertEqual(self.store.get("jobs/a")["value"]["retry_at"], NOW + 10)
+        self.assertIsNone(self.store.get("cooldown/owm"))
+        self.now += 10
+        self.worker.guard("owm")
+        self.store.put("cooldown/owm", {"until": self.now + 3})
+        self.worker.job("b", "owm", 60, lambda: self.worker.guard("owm"))
+        self.assertEqual(self.store.get("cooldown/owm")["revision"], 1)
+
+    def test_expired_job_does_not_charge_a_request(self):
+        with mock.patch("weather.http.time.monotonic", side_effect=[0, 61]):
+            with request_budget(lambda: self.fail("charged"), seconds=60):
+                with self.assertRaises(requests.Timeout):
+                    get("https://example.test/")
+
     def test_shared_account_cooldown_and_budget(self):
         self.config["accounts"]["owm"]["requests_per_hour"] = 1
         self.worker.guard("owm")
@@ -294,6 +342,20 @@ class ProxyTests(StorageTests):
                 get("https://upstream.example")
         self.assertEqual(caught.exception.retry_after, 120)
         response.close.assert_called_once()
+
+    def test_calendar_token_only_returns_selected_display_data(self):
+        self.config.update(api_token="private", calendar_access={"token": "display", "locations": ["landry"]})
+        self.worker.tick()
+        headers = {"Authorization": "Bearer display"}
+        locations = self.client.get("/api/v1/locations", headers=headers).json["locations"]
+        self.assertEqual([item["id"] for item in locations], ["landry"])
+        data = self.client.get("/api/v1/locations/landry/weather", headers=headers).json
+        self.assertEqual(data["current"]["temperature"]["value"], 12.4)
+        self.assertNotIn("observations", data)
+        self.assertNotIn("module_id", json.dumps(data))
+        for route, status in (("locations/home/weather", 404), ("locations/landry/observations", 403),
+                              ("status", 403)):
+            self.assertEqual(self.client.get("/api/v1/" + route, headers=headers).status_code, status)
 
     def test_api_auth_does_not_bypass_webhook_signature(self):
         self.config["api_token"] = "local-token"
@@ -344,6 +406,41 @@ class ProxyTests(StorageTests):
             self.assertTrue(publisher.remove("landry"))
             self.assertEqual(client.publish.call_args.args[1], b"")
             publisher.close()
+
+    def test_worker_progress_requires_recent_matching_release(self):
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+        self.worker.tick()
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 200)
+        with mock.patch.dict("os.environ", WEATHER_PROXY_RELEASE="other"):
+            self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+        self.now += 301
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+
+    def test_broker_wait_never_blocks_heartbeat_or_records_skips(self):
+        import threading
+        broker = mock.Mock()
+        gate = threading.Event()
+        broker.delivered.return_value = False
+        broker.publish.side_effect = lambda *args: gate.wait(5)
+        self.worker.close()
+        worker = Worker(self.config, self.store, publisher=broker, clock=lambda: self.now)
+        worker.providers = self.worker.providers
+        try:
+            self.assertTrue(worker.tick())
+            self.now += 1
+            self.assertTrue(worker.tick())
+            self.assertFalse(worker.delivery[-1].done())
+            self.assertLessEqual(len(worker.pending), 2)
+            gate.set()
+            worker.delivery[-1].result(timeout=2)
+            broker.delivered.return_value = True
+            worker.tick()
+            self.assertIsNone(worker.delivery)
+            worker.tick()
+            self.assertEqual(self.store.get("mqtt/status/landry")["revision"], 1)
+        finally:
+            gate.set()
+            worker.close()
 
     def test_competing_worker_cannot_fetch_or_publish(self):
         self.worker.tick()

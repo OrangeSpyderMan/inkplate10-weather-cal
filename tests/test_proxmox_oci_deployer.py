@@ -492,7 +492,8 @@ main --non-interactive --answers "$ANSWERS" --yes --tag main \
         self.assertIn('host: "::"', config)
         self.assertRegex(config, r"(?m)^  instance_id: \"[a-z0-9]{6}\"$")
         self.assertIn("renderer: pillow", config)
-        self.assertIn("WEATHER_API_KEY=replace-with-weather-api-key", secret_env)
+        self.assertIn("WEATHER_PROXY_TOKEN=replace-with-proxy-token", secret_env)
+        self.assertNotIn("WEATHER_API_KEY", secret_env)
         self.assertNotIn("replace-with-weather-api-key", config)
 
     def test_documentation_uses_original_standard_one_liner(self):

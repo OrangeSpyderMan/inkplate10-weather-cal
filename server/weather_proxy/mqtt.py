@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 import paho.mqtt.client as mqtt
 
@@ -32,6 +33,9 @@ class Publisher:
             self.connected.set()
             client.publish(f"{self.root}/availability", "online", qos=1, retain=True)
 
+    def delivered(self, name, payload):
+        return self.sent.get(name) == (payload["revision"], self.generation)
+
     def publish(self, name, payload):
         if not self.connected.is_set():
             return False
@@ -43,10 +47,11 @@ class Publisher:
         messages = {"weather": payload, "current": current, "observations": {
             key: payload[key] for key in ("location", "revision", "generated_at", "units", "observations")},
             "status": {"revision": payload["revision"], "forecast": payload["forecast"]}}
+        deadline = time.monotonic() + 5
         try:
             for suffix, value in messages.items():
                 result = self.client.publish(f"{root}/{suffix}", json.dumps(value, allow_nan=False), qos=self.qos, retain=True)
-                result.wait_for_publish(timeout=5)
+                result.wait_for_publish(timeout=max(0, deadline - time.monotonic()))
                 if result.rc != mqtt.MQTT_ERR_SUCCESS or not result.is_published():
                     return False
         except (RuntimeError, ValueError):
@@ -57,14 +62,16 @@ class Publisher:
     def remove(self, name):
         if not self.connected.is_set():
             return False
+        deadline = time.monotonic() + 5
         try:
             for suffix in ("weather", "current", "observations", "status"):
                 result = self.client.publish(f"{self.root}/locations/{name}/{suffix}", b"", qos=1, retain=True)
-                result.wait_for_publish(timeout=5)
+                result.wait_for_publish(timeout=max(0, deadline - time.monotonic()))
                 if not result.is_published():
                     return False
         except (RuntimeError, ValueError):
             return False
+        self.sent.pop(name, None)
         return True
 
     def close(self):

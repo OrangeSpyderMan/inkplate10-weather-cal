@@ -1,13 +1,18 @@
 # Copy to weather-proxy.yaml. All times on the wire are UTC; locations have
 # explicit display timezones. This file contains no credentials itself.
 server:
-  host: 0.0.0.0
+  # The container image supplies 0.0.0.0. Native installs default to loopback.
+  host: ${WEATHER_PROXY_BIND:-127.0.0.1}
   port: 8090
 storage:
   backend: sqlite
   path: /data/weather-proxy.sqlite3
 # Protect LAN API access when required. Webhook signatures are checked separately.
 api_token: ${WEATHER_PROXY_TOKEN:-}
+# For a shared proxy, set a private admin token above and a different calendar token.
+# calendar_access:
+#   token: ${WEATHER_PROXY_CALENDAR_TOKEN}
+#   locations: [landry]
 accounts:
   owm:
     provider: openweathermapv3

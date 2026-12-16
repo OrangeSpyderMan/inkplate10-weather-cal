@@ -1,9 +1,8 @@
 # Running WeatherProxy
 
-WeatherProxy is an optional service on the `feature/weather-proxy` branch for
-4.2. It shares the `weather` Python package with the calendar and supplies
-forecasts and observations for independently configured locations. Direct
-calendar provider configurations remain supported.
+WeatherProxy owns upstream weather acquisition for all calendars. Use
+[the upgrade guide](proxy-upgrade.md) for an existing calendar. New standalone
+installs deploy a local proxy. One shared proxy can also serve many calendars.
 
 ## Configuration
 
@@ -47,10 +46,11 @@ Use a persistent **local** filesystem, not NFS, for the database and its WAL.
 The native installer sets `WEATHER_PROXY_STORAGE_PATH` to its persistent
 `data/weather-proxy.sqlite3`, overriding the YAML path. For manual native runs,
 relative storage paths resolve against the configuration directory.
-The systemd service can write only its data directory. The database contains
-OAuth tokens as well as cached readings and must remain private. It is created
-with mode 0600. Back up a running database with SQLite's backup facility; copying
-only the primary file while WAL writes are in progress is not a consistent backup.
+The worker migrates rotating OAuth credentials to a separate private SQLite
+file at startup. Native installs use `private/tokens.sqlite3` and a group-readable
+cache under `data`. Containers use `weather-proxy.tokens.sqlite3` beside the cache.
+Keep both stores private. Use SQLite backup tooling or stop both services before
+copying the databases and WALs. See [the upgrade guide](proxy-upgrade.md).
 
 The storage protocol in `server/weather_proxy/storage.py` separates documents,
 atomic revisions, durable event deduplication, worker leases, and quota
@@ -94,11 +94,25 @@ rootless Podman uses `keep-id`. Podman mounts include SELinux relabeling. Omit
 `--build` to pull `ghcr.io/orangespyderman/weatherproxy:next`, or select a released
 tag/digest with `--image`. These images will become available after the branch is
 merged and publication runs. `--port` controls the host mapping; container configs
-should bind to port 8090 on `0.0.0.0`.
+should bind to port 8090 on `0.0.0.0`. Host publication defaults to
+`127.0.0.1`. Use `--bind` with an explicit address for a network deployment.
+Restrict access and provide TLS before sending credentials across a network.
 
 Native installs require Python 3.11+, venv support, systemd, root, and network
-access for dependencies. They install the standalone Python package, create the
-`weatherproxy` user, and install separate `weather-proxy-web` and
+access for dependencies. The data filesystem must support POSIX access control
+lists. The installer uses the distribution `acl` package for `setfacl` and
+installs it automatically on Debian and Ubuntu if missing. On other systems
+install it before upgrading.
+
+The worker makes the cache directory private during startup. After migrating
+legacy tokens and truncating the SQLite journal, it grants the web account
+access to the sanitized configuration and cache. Webhook ingestion needs
+write access to SQLite and its journal files. The rotating token database stays
+in the worker's private directory. If migration or ACL setup fails, correct
+the underlying error and restart the worker before starting the web service.
+
+The installer sets up the standalone Python package, creates the
+`weatherproxy` and `weatherproxy-web` users, and installs separate `weather-proxy-web` and
 `weather-proxy-worker` units. Inspect them with `journalctl -u weather-proxy-web
 -u weather-proxy-worker`. Config must bind to an unprivileged port.
 
@@ -150,8 +164,8 @@ settings. Forecast credentials move into the proxy's private environment file;
 Netatmo module selections and the latest persisted refresh token are carried
 over. Legacy `current_temperature` configuration is supported.
 
-Migration reads YAML, so run the installer with the existing calendar virtualenv
-Python (which already has PyYAML and requests), or use the installed
+Run migration using a trusted Python installation with PyYAML and requests.
+Never run a service-owned virtual environment as root. You can also use the installed
 `weather-proxy migrate-calendar` command. Ordinary installation from an already
 prepared proxy YAML still needs only the standard library to bootstrap.
 
@@ -160,7 +174,7 @@ a proxy URL reachable **from the calendar runtime**; these cannot be safely
 inferred from a geocoding place name or from the installer's network namespace.
 
 ```sh
-/srv/inkplate/inkplate_venv/bin/python3 bin/install_weather_proxy.py \
+python3 bin/install_weather_proxy.py \
   --mode docker --migrate-calendar /srv/inkplate/server/config/config.yaml \
   --env-file /etc/inkplate/weather.env --latitude 45.57 --longitude 6.74 \
   --timezone Europe/Paris --location-id landry \
@@ -239,6 +253,19 @@ may refresh its OAuth tokens. Inspect first, then append the desired URL:
 weather-proxy webhooks --account netatmo --config weather-proxy.yaml
 weather-proxy register-webhook --account netatmo --config weather-proxy.yaml \
   --url https://weather.example.net/api/v1/integrations/netatmo/webhook
+```
+
+For a native installation, run these operations as the worker user from
+the installation directory. Use the same environment as the worker so the
+registration command reads and updates its rotating token.
+
+```sh
+cd /srv/weatherproxy
+export WEATHER_PROXY_ENV_FILE="$PWD/weather.env"
+export WEATHER_PROXY_STORAGE_PATH="$PWD/data/weather-proxy.sqlite3"
+export WEATHER_PROXY_SHARED_CACHE="$WEATHER_PROXY_STORAGE_PATH"
+export WEATHER_PROXY_TOKEN_PATH="$PWD/private/tokens.sqlite3"
+./venv/bin/weather-proxy webhooks --account netatmo --config weather-proxy.yaml
 ```
 
 Restart the worker afterward. Registration uses `/webhooks/v1/` and does not
@@ -327,7 +354,7 @@ current_conditions:
 location: Landry, FR
 ```
 
-The top-level calendar location remains accepted for compatibility; map
+Use `weather.shared_locations` to allow additional PWA locations. The top-level calendar location remains accepted for compatibility; map
 coordinates come from proxy location metadata. Supply enough OWM hours for the
 calendar's desired horizon. AccuWeather retains its evenly sampled 12-hour
 behavior. Migration still requires a complete, fresh forecast.
@@ -340,8 +367,7 @@ never contacts the upstream provider directly. If the proxy itself cannot be
 reached or returns an incompatible response, the producer keeps the previous
 files and retries after two minutes.
 
-The calendar web service forwards location discovery and weather reads under its
-own origin. The web app displays a server-rendered calendar PNG and a live
+The calendar web service filters discovery and weather reads to permitted locations and display fields. The web app displays a server-rendered calendar PNG and a live
 conditions panel. The PNG's map, current readings, and forecast all use the
 calendar server's `weather.location` setting.
 
@@ -364,8 +390,7 @@ compare measurement timestamps. Sleeping Inkplates keep their current lifecycle.
 `WeatherProxy CI` builds and smoke-tests the isolated image and runs proxy tests
 without calendar rendering dependencies. It builds wheel/sdist artifacts and
 checks installed provider imports and packaged icon maps outside the checkout.
-The existing calendar CI continues to exercise direct-provider compatibility
-and installer tests.
+Calendar CI checks the provider-free runtime manifest, migration and installers.
 
 `Publish Container Image` publishes both calendar and WeatherProxy images for
 `linux/amd64` and `linux/arm64`, plus Python wheel/source artifacts. Release runs

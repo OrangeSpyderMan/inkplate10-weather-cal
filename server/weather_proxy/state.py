@@ -68,7 +68,7 @@ def read_observations(store, location, now):
     return records
 
 
-def compose(store, name, location, accounts, now):
+def compose(store, name, location, accounts, now, *, keep_baseline=False):
     forecast_doc = store.get(f"forecast/{name}")
     observations = read_observations(store, location, now)
     if not forecast_doc and not observations:
@@ -78,8 +78,37 @@ def compose(store, name, location, accounts, now):
         forecast = None
     if not forecast and not observations:
         return None
+    result = select_conditions(name, location, forecast, observations, now)
+    if keep_baseline:
+        result["_baseline"] = forecast["current"] if forecast else None
+    return result
+
+
+def as_of(payload, location, now):
+    """Age the exact inputs published together at this revision, without fetching."""
+    baseline = payload["_baseline"]
+    forecast = None
+    if baseline is not None:
+        forecast = {"current": baseline, "source": payload["source"],
+                    "hourly": payload["hourly"], "fetched_at": payload["forecast"]["fetched_at"]}
+    records = copy.deepcopy(payload["observations"])
+    for record in records:
+        limits = [source.get("stale_minutes", 30) * 60 for source in location.get("observations", [])
+                  if source["account"] == record["account"] and source["device_id"] == record["device_id"]]
+        for measurement in record["measurements"].values():
+            measurement["stale"] |= now - epoch(measurement["observed_at"]) > min(limits, default=1800)
+    return select_conditions(payload["location"]["id"], location, forecast, records, now,
+                             expired=payload["forecast"]["stale"])
+
+
+def select_conditions(name, location, forecast, observations, now, *, expired=False):
     current = copy.deepcopy(forecast["current"]) if forecast else {}
-    forecast_stale = not forecast or now - epoch(forecast["fetched_at"]) > location.get("forecast", {}).get("stale_minutes", 360) * 60
+    hourly = [entry for entry in forecast["hourly"] if epoch(entry["dt"]) > now] if forecast else []
+    max_age = location.get("forecast", {}).get("stale_minutes", 360) * 60
+    forecast_stale = (expired or not forecast or (not hourly and bool(forecast["hourly"]))
+                      or now - epoch(forecast["fetched_at"]) > max_age)
+    if forecast_stale:
+        current = {}
     metadata = {field: {"source": forecast["source"], "kind": "forecast",
                         "fetched_at": forecast["fetched_at"], "stale": forecast_stale}
                 for field in current} if forecast else {}
@@ -105,10 +134,6 @@ def compose(store, name, location, accounts, now):
                     current[field] = {**value, "source": "netatmo", "live": True}
                 else:
                     current[field] = measurement["value"]
-    stale = not forecast or now - epoch(forecast["fetched_at"]) > location.get("forecast", {}).get("stale_minutes", 360) * 60
-    hourly = [entry for entry in forecast["hourly"] if epoch(entry["dt"]) > now] if forecast else []
-    if forecast and not hourly and forecast["hourly"]:
-        stale = True
     return {
         "schema_version": "2.1", "location": public_location(name, location),
         "configuration": location_signature(location),
@@ -116,5 +141,6 @@ def compose(store, name, location, accounts, now):
         "current": current, "hourly": hourly, "observations": observations,
         "measurement_metadata": metadata,
         "forecast": {"available": forecast is not None,
-                     "fetched_at": forecast["fetched_at"] if forecast else None, "stale": stale},
+                     "fetched_at": forecast["fetched_at"] if forecast else None, "stale": forecast_stale,
+                     "sampling": "even" if forecast and forecast["source"] == "accuweather" else "interval"},
     }

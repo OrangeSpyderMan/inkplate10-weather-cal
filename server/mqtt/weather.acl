@@ -1,0 +1,20 @@
+# Replace calendar with the location ID and create one entry per device.
+user weatherproxy
+topic write weatherproxy/#
+
+user calendar-publisher
+topic write inkplate/weather-calendar
+topic write inkplate/weather-calendar/generated_at
+topic write inkplate/weather-calendar/current
+topic write inkplate/weather-calendar/current/+
+topic write inkplate/weather-calendar/hourly
+topic write inkplate/weather-calendar/status
+topic write inkplate/weather-calendar/server/status
+
+user calendar-diagnostics
+topic read inkplate/weather-calendar/diagnostics
+
+user display-calendar
+topic read weatherproxy/locations/calendar/current
+topic read weatherproxy/availability
+topic write inkplate/weather-calendar/diagnostics

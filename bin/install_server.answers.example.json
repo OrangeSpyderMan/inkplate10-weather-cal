@@ -22,5 +22,12 @@
   "mqtt_diagnostics_enabled": false,
   "mqtt_diagnostics_broker": "",
   "mqtt_diagnostics_port": 1883,
-  "mqtt_diagnostics_topic": "inkplate/weather-calendar/diagnostics"
+  "mqtt_diagnostics_topic": "inkplate/weather-calendar/diagnostics",
+  "proxy_mode": "standalone",
+  "latitude": 45.57,
+  "longitude": 6.74,
+  "timezone": "Europe/Paris",
+  "weather_proxy_location": "landry",
+  "weather_proxy_url": "http://proxy.example:8090",
+  "weather_proxy_token": "replace-with-proxy-token"
 }

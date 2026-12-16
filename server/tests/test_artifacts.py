@@ -65,6 +65,22 @@ class ArtifactStoreTests(unittest.TestCase):
                 ["old", "new"],
             )
 
+    def test_upgrade_shares_display_files_only(self):
+        from output_profiles import load_output_profiles
+        with tempfile.TemporaryDirectory() as root:
+            store = ArtifactStore(root)
+            profiles, default = load_output_profiles({})
+            output = store.output_path(default, profiles[default].filename)
+            output.parent.mkdir(parents=True, mode=0o700)
+            output.touch(mode=0o600)
+            private = store.root / "netatmo-token.json"
+            private.touch(mode=0o600)
+            store.status_path.symlink_to(private)
+            store.share_existing_outputs(profiles)
+            self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(output.parent.stat().st_mode & 0o777, 0o750)
+
     def test_writes_snapshot_and_output_paths_under_root(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             store = ArtifactStore(temporary_dir)

@@ -67,10 +67,11 @@ class NativeProxyUpdateTests(unittest.TestCase):
             ("PRIVILEGE_PREFIX", ["sudo"]),
         ):
             stack.enter_context(mock.patch.object(install_server, name, value))
+        stack.enter_context(mock.patch.object(install_server, "protect_native_directories"))
         self.steps = mock.Mock()
         for name in (
             "validate_native_platform", "install_native_prerequisites", "ensure_system_user",
-            "copy_repo", "ensure_venv", "refresh_dependencies", "run",
+            "copy_repo", "ensure_venv", "refresh_dependencies", "prepare_native_roles", "run",
         ):
             stub = stack.enter_context(mock.patch.object(install_server, name))
             self.steps.attach_mock(stub, name)
@@ -111,7 +112,7 @@ class NativeProxyUpdateTests(unittest.TestCase):
         self.install()
         self.health.assert_called_once()
         self.steps.copy_repo.assert_called_once()
-        self.assertTrue(all(call.args[0][0] == "bin/install_service" for call in self.steps.run.call_args_list))
+        self.assertTrue(all(call.args[0][0] in ("ln", "mv", "bin/install_service") for call in self.steps.run.call_args_list))
 
     def test_proxy_only_never_touches_calendar(self):
         self.input.return_value = "3"
@@ -130,7 +131,9 @@ class NativeProxyUpdateTests(unittest.TestCase):
                 self.config.write_text(f"weather:\n  service: weatherproxy\n  url: {url}\n")
                 self.install()
         self.config.write_text(f"weather:\n  service: openweathermapv4\n  url: {self.url}\n")
-        self.install()
+        with mock.patch.object(install_server, "setup_proxy") as migrate:
+            self.install()
+            migrate.assert_called_once()
         self.input.assert_not_called()
         self.systemctl.assert_not_called()
         self.health.assert_not_called()
@@ -524,7 +527,7 @@ class InstallerCopyTests(unittest.TestCase):
 
         self.assertEqual(
             override.count(
-                "./server/config:/srv/inkplate/server/config:ro,Z"
+                "./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro,z"
             ),
             3,
         )
@@ -928,18 +931,9 @@ class InstallerCopyTests(unittest.TestCase):
                 for value in run.call_args_list[0].args[0]
             ),
         )
-        self.assertEqual(
-            run.call_args_list[1].args[0],
-            [
-                "/srv/inkplate/inkplate_venv/bin/python",
-                "-m",
-                "pip",
-                "uninstall",
-                "-y",
-                "airium",
-                "selenium",
-            ],
-        )
+        run.assert_called_once()
+        self.assertTrue(run.call_args.args[0][0].startswith("/opt/inkplate/releases/"))
+
     def test_rendered_config_uses_refresh_minutes(self):
         answers = {
             "host": "192.0.2.10",
@@ -1010,7 +1004,8 @@ class InstallerCopyTests(unittest.TestCase):
 
         config = install_server.render_config(answers, mode="podman")
 
-        self.assertIn("    token_file: data/netatmo-token.json", config)
+        self.assertNotIn("netatmo", config)
+        self.assertIn("http://weather-proxy:8090", config)
         self.assertIn("    broker: host.containers.internal", config)
 
     def test_legacy_refresh_hours_are_converted_for_reconfiguration(self):
@@ -1041,36 +1036,29 @@ class InstallerCopyTests(unittest.TestCase):
             15,
         )
 
-    def test_preserves_committed_png_assets_and_ignores_generated_images(self):
-        with tempfile.TemporaryDirectory() as temporary_dir:
-            root = pathlib.Path(temporary_dir)
-            html_dir = root / "server" / "views" / "html"
-            icon_dir = html_dir / "icon"
-            pwa_icon_dir = root / "server" / "views" / "pwa" / "icons"
-            icon_dir.mkdir(parents=True)
-            pwa_icon_dir.mkdir(parents=True)
-
-            ignore = install_server.install_copy_ignore(root)
-
-            self.assertNotIn(
-                "cloudy.png",
-                ignore(str(icon_dir), ["cloudy.png"]),
-            )
-            self.assertNotIn(
-                "weathercal-icon-192.png",
-                ignore(
-                    str(pwa_icon_dir),
-                    ["weathercal-icon-192.png"],
-                ),
-            )
-            self.assertIn(
-                "map.png",
-                ignore(str(html_dir), ["map.png", "styles.css"]),
-            )
-            self.assertIn(
-                "calendar.html",
-                ignore(str(html_dir), ["calendar.html", "styles.css"]),
-            )
+    def test_runtime_manifest_excludes_secrets_and_provider_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bin").mkdir()
+            manifest = (REPO_ROOT / "bin/calendar-runtime.txt").read_text()
+            (root / "bin/calendar-runtime.txt").write_text(manifest)
+            allowed = set(manifest.splitlines())
+            private = {"server/config/weather.env", "server/config/config.yaml", ".env.bak.1",
+                       ".remote/answers.json", "server/views/html/map.png", "firmware-config.yaml",
+                       "server/data/netatmo-token.json", "server/weather/netatmo/netatmo.py"}
+            for entry in allowed | private:
+                (root / entry).parent.mkdir(parents=True, exist_ok=True)
+                (root / entry).write_text("private" if entry in private else "asset")
+            staged = root / "release"
+            install_server.stage_calendar(root, staged)
+            self.assertTrue((staged / "server/views/html/icon/cloudy.png").exists())
+            self.assertFalse(any((staged / entry).exists() for entry in private))
+            self.assertFalse(any(path.startswith("server/weather_proxy/") for path in allowed))
+            context = (REPO_ROOT / ".dockerignore").read_text().splitlines()
+            for item in allowed:
+                self.assertIn("!" + item, context)
+                if item != ".version.json":
+                    self.assertTrue((REPO_ROOT / item).is_file())
 
     @mock.patch.object(install_server, "generate_version_manifest")
     def test_generates_version_manifest_for_checkout(
@@ -1128,7 +1116,7 @@ class InstallerCopyTests(unittest.TestCase):
                     pathlib.Path(".version.json"),
                     pathlib.Path("server/server.py"),
                     pathlib.Path("server/producer_config.py"),
-                    pathlib.Path("bin/install_server.py"),
+                    pathlib.Path("server/web.py"),
                 ):
                     (source / relative).parent.mkdir(parents=True, exist_ok=True)
                     (installed / relative).parent.mkdir(
@@ -1149,7 +1137,7 @@ class InstallerCopyTests(unittest.TestCase):
                     pathlib.Path(".version.json"),
                     pathlib.Path("server/server.py"),
                     pathlib.Path("server/producer_config.py"),
-                    pathlib.Path("bin/install_server.py"),
+                    pathlib.Path("server/web.py"),
                 ):
                     (source / relative).parent.mkdir(parents=True, exist_ok=True)
                     (installed / relative).parent.mkdir(

@@ -8,24 +8,17 @@ server:
   alwayson: true
   refreshminutes: 180
 weather:
-  # openweathermapv3, openweathermapv4, or accuweather
-  service: openweathermapv3
-  apikey: ${WEATHER_API_KEY}
+  service: weatherproxy
+  url: http://weather-proxy:8090
+  location: landry
+  token: ${WEATHER_PROXY_TOKEN:-}
+  # Additional location IDs visible in the PWA
+  shared_locations: []
+  # Zero hides the forecast panel
   num_hourly_forecasts: 6
   forecastslicehours: 3
   forecastleadminutes: 15
   metric: true
-current_conditions:
-  source: weather # weather or netatmo
-  netatmo:
-    client_id: ${NETATMO_CLIENT_ID:-}
-    client_secret: ${NETATMO_CLIENT_SECRET:-}
-    refresh_token: ${NETATMO_REFRESH_TOKEN:-}
-    token_file: data/netatmo-token.json
-    device_id: ${NETATMO_DEVICE_ID:-}
-    module_id: ${NETATMO_MODULE_ID:-}
-    wind_module_id: ${NETATMO_WIND_MODULE_ID:-}
-    rain_module_id: ${NETATMO_RAIN_MODULE_ID:-}
 google:
   apikey: ${GOOGLE_API_KEY}
   staticmaps_mapid: ${GOOGLE_STATICMAPS_MAPID}

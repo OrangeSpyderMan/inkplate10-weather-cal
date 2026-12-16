@@ -73,29 +73,6 @@ class ForecastProviderFactoryTests(unittest.TestCase):
                 location="location",
             )
 
-    @mock.patch("server.build_forecast_provider")
-    def test_server_weather_factory_delegates_to_registry(self, build_provider):
-        result = server.build_weather_service(
-            "openweathermapv4",
-            "key",
-            "location",
-            True,
-            6,
-            3,
-            15,
-        )
-
-        self.assertIs(result, build_provider.return_value)
-        build_provider.assert_called_once_with(
-            "openweathermapv4",
-            apikey="key",
-            location="location",
-            metric=True,
-            num_hours=6,
-            forecast_slice_hours=3,
-            forecast_lead_minutes=15,
-        )
-
 
 class RealtimeProviderFactoryTests(unittest.TestCase):
     def test_weather_source_has_no_overlay(self):
@@ -206,7 +183,7 @@ class CurrentConditionsOverlayTests(unittest.TestCase):
             humidity=60,
         )
 
-        result = server.apply_current_conditions(daily_summary, realtime)
+        result = daily_summary.overlay(realtime.get_current_conditions())
 
         self.assertEqual(
             result.temperature,

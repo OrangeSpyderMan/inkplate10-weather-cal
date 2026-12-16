@@ -68,10 +68,10 @@ Both a server and client are required. The main workload is on the server, which
 
 See the [server](/server) for more features.
 
-The optional [WeatherProxy component](docs/weather-proxy.md) provides a shared
-weather service with multiple locations, forecasts, Netatmo webhooks, HTTP and
-MQTT clients, and optional direct-provider access from the calendar. See its
-[4.2 design](docs/weather-proxy-design.md) for the architecture.
+[WeatherProxy](docs/weather-proxy.md) supplies all weather data. The installer
+can provision a private proxy alongside the calendar or connect to a shared
+service. **Upgrading a direct-provider calendar requires migration before
+starting the new image.** See the [upgrade guide](docs/proxy-upgrade.md).
 
 ## Bill of Materials
 
@@ -208,7 +208,7 @@ The server also exposes versioned data and output endpoints:
 `/calendar.png` remains available as a compatibility alias for existing
 Inkplate firmware.
 
-The browser-oriented operational dashboard is available at `/status`. It
+Set `INKPLATE_STATUS_PASSWORD` to enable the operator dashboard at `/status`. It
 polls the status API and reports producer refresh state, providers, output
 readiness, MQTT publication state, and sanitized failures. API timestamps are
 ISO 8601 values with explicit UTC offsets. The dashboard displays them in the
@@ -226,10 +226,9 @@ screenshot capture and completes a typical `825x1200` render in roughly 0.4
 seconds during local testing. Firefox rendering was removed in v4. Users that
 require the historical HTML/CSS renderer should remain on a v3.x release.
 
-The server supports AccuWeather and OpenWeatherMap One Call 3.0 and 4.0.
-OpenWeatherMap v2 has been removed. Forecast and optional realtime providers
-use explicit normalized interfaces so additional integrations can be added
-without extending the producer entry point.
+WeatherProxy supports AccuWeather and OpenWeatherMap One Call 3.0 and 4.0
+forecasts, with optional Netatmo observations. Only WeatherProxy communicates
+with these providers. The calendar retains Google Static Maps for backgrounds.
 
 ## MQTT
 
@@ -254,18 +253,14 @@ Run it from the repository root:
 ./bin/install_server
 ```
 
-The installer prompts for the server bind IP and port, weather provider, API
-keys, Google Static Maps Map ID, location, optional Netatmo details, optional
-MQTT weather publishing, optional MQTT diagnostic listening, and whether to
-start the service/container.
-It keeps secrets out of committed YAML files:
+For a standalone installation, enter the upstream credentials, coordinates,
+IANA time zone and location ID once. Shared deployments need a proxy URL,
+location ID and optional calendar token. Both modes also collect display
+preferences, Google Static Maps settings and optional MQTT settings.
 
-- Docker and Podman installs write secrets to `.env` and config to
-  `server/config/config.yaml`.
-- systemd installs write secrets to `/etc/inkplate/weather.env`, config to
-  `/srv/inkplate/server/config/config.yaml`, and dependencies to
-  `/srv/inkplate/inkplate_venv`. A v4 update removes the obsolete Selenium and
-  Airium packages from that virtualenv.
+Calendar secrets live in `.env` for Compose or `/etc/inkplate/weather.env`
+for systemd. The installer stages native releases under `/opt/inkplate/releases`.
+See [configuration, credentials and recovery](docs/proxy-upgrade.md).
 
 For native systemd installs, run as root or as a user that can elevate with
 `sudo`, `doas`, or `run0`. The installer checks this before making system

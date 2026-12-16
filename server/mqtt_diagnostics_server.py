@@ -49,9 +49,9 @@ def build_listener(config, store=None):
 
 def main():
     log = configure_logging()
-    config_path, config = load_config()
+    config_path, config = load_config("diagnostics")
     store = ArtifactStore(
-        os.environ.get("INKPLATE_DATA_DIR", SERVER_DIR / "data")
+        os.environ.get("INKPLATE_DIAGNOSTICS_DIR", os.environ.get("INKPLATE_DATA_DIR", SERVER_DIR / "data"))
     )
     listener = build_listener(config, store=store)
     if listener is None:

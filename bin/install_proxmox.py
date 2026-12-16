@@ -161,7 +161,7 @@ def main() -> int:
         config_text = args.proxy_config.read_text()
         env_text = args.proxy_env_file.read_text() if args.proxy_env_file else ""
     else:
-        config_answers = install_server.collect_answers({}, {}, mode="systemd")
+        config_answers = install_server.collect_answers({}, {}, mode="proxmox")
         config_text = install_server.render_config(config_answers, mode="systemd")
         env_text = install_server.render_env(config_answers, include_optional=bool(config_answers["netatmo_enabled"]))
 

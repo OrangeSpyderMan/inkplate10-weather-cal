@@ -3,13 +3,14 @@
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
 
-from flask import Flask, abort, jsonify, request
+from flask import Flask, abort, g, jsonify, request
 
 from .config import load_config, validate
-from .state import convert_units, public_location, location_signature
+from .state import as_of, compose, convert_units, public_location, location_signature
 from .storage import open_storage
 
 
@@ -21,23 +22,44 @@ def create_app(config=None, store=None, clock=time.time):
 
     @app.before_request
     def authorize():
-        if request.path in ("/api/v1/health", "/api/v1/integrations/netatmo/webhook"):
+        if request.path in ("/api/v1/health", "/api/v1/ready", "/api/v1/integrations/netatmo/webhook"):
             return
+        header = request.headers.get("Authorization", "").encode()
         token = config.get("api_token")
-        if token and not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
+        g.permitted = None
+        if not token or hmac.compare_digest(header, f"Bearer {token}".encode()):
+            return
+        access = config.get("calendar_access")
+        if not access or not hmac.compare_digest(header, f"Bearer {access['token']}".encode()):
             abort(401)
+        g.permitted = access["locations"]
+        if request.endpoint not in ("locations", "weather"):
+            abort(403)
 
     @app.get("/api/v1/health")
     def health():
         return jsonify(status="ok")
 
+    @app.get("/api/v1/ready")
+    def readiness():
+        from .state import epoch
+        doc = store.get("worker/status")
+        status = doc["value"] if doc else {}
+        release = os.environ.get("WEATHER_PROXY_RELEASE", "development")
+        instance = os.environ.get("WEATHER_PROXY_INSTANCE")
+        ready = (status.get("release") == release and
+                 (not instance or status.get("instance") == instance) and
+                 0 <= clock() - epoch(status["last_tick_at"]) < 300)
+        return jsonify(status="ready" if ready else "waiting", release=release), 200 if ready else 503
+
     @app.get("/api/v1/locations")
     def locations():
         return conditional({"locations": [public_location(name, location)
-                            for name, location in config["locations"].items()]})
+                            for name, location in config["locations"].items()
+                            if g.permitted is None or name in g.permitted]})
 
     def location_data(name):
-        if name not in config["locations"]:
+        if name not in config["locations"] or (g.permitted is not None and name not in g.permitted):
             abort(404)
         document = store.get(f"weather/{name}")
         if document is None:
@@ -48,34 +70,31 @@ def create_app(config=None, store=None, clock=time.time):
         units = request.args.get("units", "metric")
         if units not in ("metric", "imperial"):
             abort(400, description="units must be metric or imperial")
-        payload = convert_units(payload, units)
-        # Readers also detect a stopped worker without updating cached records.
-        now = clock()
-        from .state import epoch
-        if payload.get("forecast", {}).get("fetched_at"):
-            maximum = config["locations"][name].get("forecast", {}).get("stale_minutes", 360) * 60
-            payload["forecast"]["stale"] |= now - epoch(payload["forecast"]["fetched_at"]) > maximum
-        for observation in payload.get("observations", []):
-            for measurement in observation["measurements"].values():
-                limits = [source.get("stale_minutes", 30) * 60 for source in config["locations"][name].get("observations", [])
-                          if source["account"] == observation["account"] and source["device_id"] == observation["device_id"]]
-                measurement["stale"] |= now - epoch(measurement["observed_at"]) > min(limits, default=1800)
-        for field, metadata in payload.get("measurement_metadata", {}).items():
-            if metadata.get("kind") == "forecast":
-                metadata["stale"] = payload["forecast"]["stale"]
-                continue
-            matches = [measurement for observation in payload.get("observations", [])
-                       if observation["module_id"] == metadata["module_id"]
-                       for key, measurement in observation["measurements"].items() if key == field]
-            if any(item["stale"] for item in matches):
-                metadata["stale"] = True
-                if isinstance(payload["current"].get(field), dict):
-                    payload["current"][field]["live"] = False
-        return payload
+        # Select observations against their original forecast even if the worker
+        # has stopped. No provider calls or writes are allowed on this path.
+        location = config["locations"][name]
+        if "_baseline" in payload:
+            current = as_of(payload, location, clock())
+        else:
+            # Legacy cached documents are replaced on the first new worker tick.
+            current = compose(store, name, location, config["accounts"], clock())
+        if current is None:
+            abort(503, description="Waiting for current location data")
+        current.update(revision=payload["revision"], generated_at=payload["generated_at"])
+        return convert_units(current, units)
 
     @app.get("/api/v1/locations/<name>/weather")
     def weather(name):
-        return conditional(location_data(name))
+        data = location_data(name)
+        if g.permitted is not None:
+            data.pop("observations", None)
+            data.pop("configuration", None)
+            visible = {"temperature", "humidity", "wind", "rain", "icon", "alerts"}
+            data["current"] = {k: v for k, v in data["current"].items() if k in visible}
+            data["measurement_metadata"] = {
+                k: {key: value for key, value in item.items() if key != "module_id"}
+                for k, item in data["measurement_metadata"].items() if k in visible}
+        return conditional(data)
 
     @app.get("/api/v1/locations/<name>/observations")
     def observations(name):
@@ -133,5 +152,7 @@ def create_app(config=None, store=None, clock=time.time):
 def conditional(payload):
     response = jsonify(payload)
     response.cache_control.no_cache = True
+    response.cache_control.private = True
+    response.vary.add("Authorization")
     response.set_etag(hashlib.sha256(response.get_data()).hexdigest())
     return response.make_conditional(request)

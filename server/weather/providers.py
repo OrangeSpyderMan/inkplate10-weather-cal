@@ -18,7 +18,6 @@ class ProviderDefinition:
 
 
 FORECAST_PROVIDERS = {
-    "weatherproxy": ProviderDefinition("weather.weatherproxy.weatherproxy"),
     "accuweather": ProviderDefinition(
         "weather.accuweather.accuweather",
     ),
@@ -53,7 +52,6 @@ def build_forecast_provider(
     num_hours=6,
     forecast_slice_hours=3,
     forecast_lead_minutes=15,
-    proxy_config=None,
 ):
     name = _provider_name(provider_name, "weather.service")
     if name in REMOVED_FORECAST_PROVIDERS:
@@ -76,8 +74,6 @@ def build_forecast_provider(
         "forecast_slice_hours": forecast_slice_hours,
         "forecast_lead_minutes": forecast_lead_minutes,
     }
-    if name == "weatherproxy":
-        provider_config.update(proxy_config or {})
     return definition.build(provider_config)
 
 

@@ -10,8 +10,10 @@ on:
     paths:
       - "server/**"
       - "Dockerfile"
+      - 'bin/calendar-runtime.txt'
       - "Dockerfile.weatherproxy"
       - "pyproject.toml"
+      - "proxy-constraints.txt"
       - "bin/build_weather_proxy.py"
       - "docs/weather-proxy.md"
       - "bin/generate_version_manifest.py"
@@ -22,13 +24,15 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   IMAGE_NAME: ghcr.io/orangespyderman/inkplate10-weather-cal
 
 jobs:
   publish:
+    permissions:
+      contents: read
+      packages: write
     name: Publish ${{ matrix.component }} image
     strategy:
       fail-fast: false
@@ -47,7 +51,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           fetch-depth: 0
 
@@ -83,14 +87,15 @@ jobs:
           echo "build_date=$build_date" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish image
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
-          provenance: false
-          sbom: false
+          provenance: mode=min
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -98,13 +103,14 @@ jobs:
             VCS_REF=${{ github.sha }}
             VERSION=${{ steps.version.outputs.version }}
 
+      - name: Record published digest
+        run: echo "${{ matrix.image }}@${{ steps.image.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
   python-distributions:
     name: Build WeatherProxy Python assets
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
       - name: Build wheel and source distribution
         env:
           RELEASE_REF: ${{ github.ref_name }}
@@ -122,10 +128,19 @@ jobs:
         with:
           name: weatherproxy-python
           path: dist/weatherproxy/*
+  attach:
+    needs: python-distributions
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
       - name: Attach Python assets to existing release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          gh run download "$GITHUB_RUN_ID" --name weatherproxy-python --dir dist/weatherproxy
           gh release upload "$RELEASE_TAG" dist/weatherproxy/* --clobber

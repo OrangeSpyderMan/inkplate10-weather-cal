@@ -2,10 +2,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from .. import http
+import requests as http
 from ..models import ForecastData
 from ..selection import even_select
 from ..service import ForecastUnavailable, ProviderConfigurationError
+
+
+DISPLAY_FIELDS = frozenset(("temperature", "humidity", "wind", "rain", "icon", "alerts"))
 
 
 def fresh_observations(data):
@@ -14,7 +17,7 @@ def fresh_observations(data):
     for field, metadata in data.get("measurement_metadata", {}).items():
         if metadata.get("kind") != "observation" or metadata.get("stale") is not False:
             continue
-        if field in data["current"]:
+        if field in DISPLAY_FIELDS and field in data["current"]:
             current[field] = data["current"][field]
     if "temperature" in current:
         # The proxy overlays station temperature on forecast daily extremes.
@@ -42,7 +45,7 @@ class WeatherProxyService:
     def _get(self, path):
         response = http.get(f"{self.url}/api/v1/{path}",
                             headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
-                            params={"units": "metric" if self.metric else "imperial"}, timeout=20)
+                            params={"units": "metric" if self.metric else "imperial"}, timeout=20, allow_redirects=False)
         try:
             if response.status_code != 200:
                 raise ValueError(f"WeatherProxy returned {response.status_code}")
@@ -79,19 +82,27 @@ class WeatherProxyService:
         if forecast["stale"]:
             raise ForecastUnavailable("WeatherProxy forecast is stale", fresh_observations(data))
         cutoff = datetime.now(timezone.utc) + timedelta(minutes=self.forecast_lead_minutes)
+        even = forecast.get("sampling") == "even"
         hourly = []
         for value in data["hourly"]:
             entry = dict(value)
             entry["dt"] = datetime.fromisoformat(entry["dt"])
             local = entry["dt"].astimezone(ZoneInfo(self.metadata["timezone"]))
             slot = local.toordinal() * 24 + local.hour
-            if entry["dt"] > cutoff and (data["source"] == "accuweather" or slot % self.forecast_slice_hours == 0):
+            if entry["dt"] > cutoff and (even or slot % self.forecast_slice_hours == 0):
                 hourly.append(entry)
         if len(hourly) < self.num_hours:
             raise ForecastUnavailable("WeatherProxy has insufficient future forecast slots",
                                       fresh_observations(data))
-        hourly = even_select(self.num_hours, hourly) if data["source"] == "accuweather" else hourly[:self.num_hours]
-        return ForecastData.from_dicts(data["current"], hourly).validate()
+        hourly = even_select(self.num_hours, hourly) if even else hourly[:self.num_hours]
+        # Older proxies could mark an overlay stale without removing its value.
+        metadata = data.get("measurement_metadata", {})
+        current = {key: value for key, value in data["current"].items()
+                   if key in DISPLAY_FIELDS and not (metadata.get(key, {}).get("kind") == "observation"
+                           and metadata[key].get("stale"))}
+        if "temperature" not in current and "temperature" in data["current"]:
+            raise ForecastUnavailable("WeatherProxy station expired", fresh_observations(data))
+        return ForecastData.from_dicts(current, hourly).validate()
 
 
 def build_provider(config):

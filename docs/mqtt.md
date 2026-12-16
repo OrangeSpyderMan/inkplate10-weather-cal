@@ -126,10 +126,29 @@ mqtt:
     qos: 0
 ```
 
-The included broker listens on port `1883`, allows anonymous access, and stores
-retained messages in the `mqtt-data` Docker volume. That is convenient for a
-trusted LAN or development setup. Use an authenticated broker configuration
-before exposing MQTT beyond your local network.
+The development broker accepts anonymous clients on the Compose network.
+Its published port 1883 is restricted to IPv4 loopback. Keep this broker isolated.
+
+### Authenticated MQTT
+
+Use [the TLS overlay](../docker-compose.mqtt-secure.yml) in place of the development
+overlay for shared networks. Set `MQTT_SECRETS_DIR` to an absolute directory outside
+the checkout readable by the broker user. Provide `fullchain.pem`, `privkey.pem`
+and a Mosquitto password file named `passwords`. Create users with `mosquitto_passwd`
+and adjust [the ACL](../server/mqtt/weather.acl) to your location IDs and topics.
+Select the host interface with `MQTT_BIND_ADDRESS`. Configure clients to use
+port 8883 and the DNS name on the certificate. The default host mapping is loopback.
+
+Give the proxy publisher its own username and password using `mqtt.username`,
+`mqtt.password` and `mqtt.tls: true` in the proxy configuration. Use environment
+placeholders for the password. Set `MQTT_WEATHER_USERNAME`, `MQTT_WEATHER_PASSWORD`
+and `MQTT_WEATHER_TLS=true` for the optional calendar snapshot publisher.
+Use `MQTT_DIAGNOSTICS_USERNAME`, `MQTT_DIAGNOSTICS_PASSWORD` and
+`MQTT_DIAGNOSTICS_TLS=true` for the listener. Restart the affected roles.
+The secure overlay uses a separate volume. Review retained messages on any
+old broker before retiring it. The current Inkplate diagnostics firmware
+requires an isolated legacy broker or a constrained bridge. Keep diagnostics
+disabled if that facility is unavailable. Image download does not require MQTT.
 
 To inspect retained messages from the host, install Mosquitto clients and run:
 

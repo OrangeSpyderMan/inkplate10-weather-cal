@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import ipaddress
+import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -46,13 +48,19 @@ def gunicorn_argv(config):
 
 
 def main():
-    _, config = load_config()
+    _, config = load_config("web")
     if not (config.get("server") or {}).get("enabled", True):
         return 0
 
     profiles, default_profile = load_output_profiles(config)
     weather = config.get("weather", {})
     if weather.get("service") == "weatherproxy":
+        extra = weather.get("shared_locations", [])
+        if not isinstance(extra, list) or not all(isinstance(item, str) and
+                re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", item)
+                for item in [weather["location"], *extra]):
+            raise ValueError("Invalid WeatherProxy viewer location list")
+        os.environ["INKPLATE_VIEW_LOCATIONS"] = json.dumps([weather["location"], *extra])
         os.environ["WEATHER_PROXY_URL"] = weather["url"]
         if weather.get("token"):
             os.environ["WEATHER_PROXY_TOKEN"] = weather["token"]

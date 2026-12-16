@@ -75,6 +75,8 @@ def build_plan(calendar_path, *, latitude, longitude, timezone_name, proxy_url,
     calendar_server = path.parent.parent if path.parent.name == "config" else path.parent
     server = raw.get("server", {})
     refresh = float(server.get("refreshminutes", float(server.get("refreshhours", 3)) * 60))
+    if refresh == 0 and not server.get("alwayson", False):
+        refresh = 180
     if not math.isfinite(refresh) or refresh <= 0:
         raise ValueError("Migration requires a positive calendar refresh interval")
     count = int(weather.get("num_hourly_forecasts", 6))
@@ -192,13 +194,13 @@ def write_plan(plan, directory, dry_run=False):
     private_write(ignore, existing + "\nweather-proxy.yaml\nweather.env\ncalendar-proxy.yaml\nmigration.json\n")
 
 
-def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0):
+def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0, resume=False):
     if not math.isfinite(wait_seconds) or wait_seconds < 0:
         raise ValueError("Migration wait must be finite and non-negative")
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
-            return _activate_once(directory, verify_url=verify_url, dry_run=dry_run)
+            return _activate_once(directory, verify_url=verify_url, dry_run=dry_run, resume=resume)
         except (ProxyNotReady, requests.RequestException) as exc:
             if time.monotonic() >= deadline:
                 message = str(exc) if isinstance(exc, ProxyNotReady) else "Proxy API is not reachable; calendar was not changed"
@@ -206,7 +208,7 @@ def activate(directory, *, verify_url=None, dry_run=False, wait_seconds=0):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
 
 
-def _activate_once(directory, *, verify_url=None, dry_run=False):
+def _activate_once(directory, *, verify_url=None, dry_run=False, resume=False):
     directory = Path(directory)
     metadata = json.loads((directory / "migration.json").read_text())
     source = Path(metadata["source"])
@@ -218,7 +220,8 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
         if metadata.get("env_file") and fingerprint(metadata["env_file"]) != metadata["env_file_sha256"]:
             raise ValueError("Calendar environment changed since migration was prepared; regenerate the plan")
     unchanged()
-    candidate = yaml.safe_load((directory / "calendar-proxy.yaml").read_text())
+    candidate_text = (directory / "calendar-proxy.yaml").read_text()
+    candidate = yaml.safe_load(candidate_text)
     if dry_run:
         print("Would verify proxy weather, back up the direct configuration, and atomically switch the calendar")
         return
@@ -226,7 +229,7 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
     url = (verify_url or metadata["proxy_url"]).rstrip("/")
     response = requests.get(f"{url}/api/v1/locations/{quote(metadata['location_id'], safe='')}/weather",
                             params={"units": "metric" if candidate["weather"].get("metric", True) else "imperial"},
-                            headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=20)
+                            headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=20, allow_redirects=False)
     try:
         if response.status_code != 200:
             error = ProxyNotReady if response.status_code in (502, 503, 504) else ValueError
@@ -251,21 +254,29 @@ def _activate_once(directory, *, verify_url=None, dry_run=False):
         forecast_slice_hours=int(candidate["weather"].get("forecastslicehours", 3)),
         forecast_lead_minutes=int(candidate["weather"].get("forecastleadminutes", 15)), token=token)
     adapter.forecast_from_payload(weather)
+    # Managed installations grant the calendar a separate restricted token.
+    # Check that exact identity before an irreversible configuration change.
+    display_token = read_environment(directory / "weather.env").get("WEATHER_PROXY_CALENDAR_TOKEN")
+    if display_token:
+        display = WeatherProxyService(url, metadata["location_id"], metric=adapter.metric,
+            num_hours=adapter.num_hours, forecast_slice_hours=adapter.forecast_slice_hours,
+            forecast_lead_minutes=adapter.forecast_lead_minutes, token=display_token)
+        display.fetch()
     unchanged()
     backup = source.with_name(source.name + ".direct-provider.bak")
-    if backup.exists():
-        raise ValueError("Direct-provider backup already exists; preserve it and choose a fresh migration plan")
     original = source.stat()
-    # Exclusive creation also prevents two activators from replacing the backup.
-    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as stream:
-        stream.write(source.read_text())
-    if os.geteuid() == 0:
-        os.chown(backup, original.st_uid, original.st_gid)
+    if backup.exists():
+        if not resume or backup.is_symlink() or fingerprint(backup) != metadata["source_sha256"]:
+            raise ValueError("Direct-provider backup already exists. Review it before continuing.")
+    else:
+        # Exclusive creation also prevents two activators from replacing the backup.
+        descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(source.read_bytes())
     # Preserve read access needed by an existing container/service, while never
     # carrying executable bits or group/other write access into the new config.
     mode = calendar_config_mode(original.st_mode)
-    private_write(source, yaml.safe_dump(candidate, sort_keys=False), mode=mode)
+    private_write(source, candidate_text, mode=mode)
     if os.geteuid() == 0:
         os.chown(source, original.st_uid, original.st_gid)
     print(f"Calendar switched; direct configuration backup: {backup}")

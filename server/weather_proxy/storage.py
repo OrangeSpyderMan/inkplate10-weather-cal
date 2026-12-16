@@ -22,13 +22,22 @@ class Storage(Protocol):
     def acknowledge(self, digest: str) -> None: ...
     def lease(self, name: str, owner: str, now: float, seconds: float) -> bool: ...
     def release(self, name: str, owner: str) -> None: ...
-    def reserve(self, account: str, now: float, limit: int, window: int) -> bool: ...
+    def reserve_windows(self, account: str, now: float, limits: dict[int, int]) -> float: ...
 
 
 class SQLiteStorage:
     def __init__(self, path):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if not os.environ.get("WEATHER_PROXY_WEB_ONLY"):
+            # Create private files before SQLite can create any journal files.
+            # Only prepare-web may grant access to the migrated native cache.
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                if os.environ.get("WEATHER_PROXY_SHARED_CACHE") != self.path:
+                    os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -49,7 +58,6 @@ class SQLiteStorage:
                     PRIMARY KEY(account, window));
                 PRAGMA user_version=1;
             """)
-        os.chmod(self.path, 0o600)
 
     @contextmanager
     def connection(self):
@@ -61,6 +69,20 @@ class SQLiteStorage:
                 yield db
         finally:
             db.close()
+
+    def migrate_tokens(self, private):
+        """Copy once under an exclusive writer lock. Never overwrite newer rotated tokens."""
+        with self.connection() as db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            for row in db.execute("SELECT key,value FROM documents WHERE key GLOB 'tokens/*'"):
+                if not private.get(row["key"]):
+                    private.put(row["key"], json.loads(row["value"]))
+            db.execute("DELETE FROM documents WHERE key GLOB 'tokens/*'")
+        with self.connection() as db:
+            busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise RuntimeError("Cannot finish token migration while the cache journal is busy")
 
     def get(self, key):
         with self.connection() as db:
@@ -111,14 +133,25 @@ class SQLiteStorage:
             db.execute("DELETE FROM leases WHERE name=? AND owner=?", (name, owner))
 
     def reserve(self, account, now, limit, window):
+        return self.reserve_windows(account, now, {window: limit}) == 0
+
+    def reserve_windows(self, account, now, limits):
+        """Debit all windows together, or return the wait for the last blocked window."""
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT start,used FROM budgets WHERE account=? AND window=?", (account, window)).fetchone()
-            start, used = (row[0], row[1]) if row and now < row[0] + window else (now, 0)
-            if used >= limit:
-                return False
-            db.execute("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?)", (account, window, start, used + 1))
-        return True
+            rows = {r["window"]: r for r in db.execute(
+                "SELECT * FROM budgets WHERE account=?", (account,))}
+            updates = []
+            wait = 0
+            for window, limit in limits.items():
+                row = rows.get(window)
+                start, used = (row["start"], row["used"]) if row and now < row["start"] + window else (now, 0)
+                if used >= limit:
+                    wait = max(wait, start + window - now)
+                updates.append((account, window, start, used + 1))
+            if not wait:
+                db.executemany("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?)", updates)
+            return wait
 
 
 def open_storage(config):

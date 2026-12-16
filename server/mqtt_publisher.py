@@ -3,6 +3,7 @@ import logging
 
 import paho.mqtt.client as mqtt
 
+from mqtt_identity import configure_transport
 from redaction import exception_text
 
 
@@ -62,6 +63,7 @@ class MqttWeatherPublisher:
         client = create_mqtt_client(self.client_id)
         loop_started = False
         try:
+            configure_transport(client, "weather")
             client.connect(self.broker, self.port, 60)
             client.loop_start()
             loop_started = True

@@ -15,25 +15,20 @@ x-inkplate-service: &inkplate-service
       max-file: "3"
   extra_hosts:
     - "host.docker.internal:host-gateway"
-  environment:
-    WEATHER_API_KEY: ${WEATHER_API_KEY:-}
-    WEATHER_PROXY_TOKEN: ${WEATHER_PROXY_TOKEN:-}
-    GOOGLE_API_KEY: ${GOOGLE_API_KEY:?set GOOGLE_API_KEY in .env or the shell}
-    GOOGLE_STATICMAPS_MAPID: ${GOOGLE_STATICMAPS_MAPID:?set GOOGLE_STATICMAPS_MAPID in .env or the shell}
-    NETATMO_CLIENT_ID: ${NETATMO_CLIENT_ID:-}
-    NETATMO_CLIENT_SECRET: ${NETATMO_CLIENT_SECRET:-}
-    NETATMO_REFRESH_TOKEN: ${NETATMO_REFRESH_TOKEN:-}
-    NETATMO_DEVICE_ID: ${NETATMO_DEVICE_ID:-}
-    NETATMO_MODULE_ID: ${NETATMO_MODULE_ID:-}
-    NETATMO_WIND_MODULE_ID: ${NETATMO_WIND_MODULE_ID:-}
-    NETATMO_RAIN_MODULE_ID: ${NETATMO_RAIN_MODULE_ID:-}
-  volumes:
-    - ./server/config:/srv/inkplate/server/config:ro
-    - inkplate-data:/srv/inkplate/server/data
+  read_only: true
+  tmpfs: ["/tmp"]
 
 services:
   inkplate:
     <<: *inkplate-service
+    environment:
+      WEATHER_PROXY_TOKEN: ${WEATHER_PROXY_TOKEN:-}
+      INKPLATE_STATUS_PASSWORD: ${INKPLATE_STATUS_PASSWORD:-}
+      INKPLATE_DIAGNOSTICS_DIR: /srv/inkplate/server/diagnostics
+    volumes:
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro
+      - inkplate-data:/srv/inkplate/server/data:ro
+      - inkplate-diagnostics:/srv/inkplate/server/diagnostics:ro
     command: ["python3", "server/web_server.py"]
     ports:
       - "${INKPLATE_SERVER_PORT:-8080}:${INKPLATE_SERVER_PORT:-8080}"
@@ -52,12 +47,31 @@ services:
 
   producer:
     <<: *inkplate-service
+    environment:
+      WEATHER_PROXY_TOKEN: ${WEATHER_PROXY_TOKEN:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GOOGLE_STATICMAPS_MAPID: ${GOOGLE_STATICMAPS_MAPID:-}
+      MQTT_WEATHER_USERNAME: ${MQTT_WEATHER_USERNAME:-}
+      MQTT_WEATHER_PASSWORD: ${MQTT_WEATHER_PASSWORD:-}
+      MQTT_WEATHER_TLS: ${MQTT_WEATHER_TLS:-}
+    volumes:
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro
+      - inkplate-data:/srv/inkplate/server/data
     command: ["python3", "server/server.py"]
 
   diagnostics:
     <<: *inkplate-service
+    environment:
+      MQTT_DIAGNOSTICS_USERNAME: ${MQTT_DIAGNOSTICS_USERNAME:-}
+      MQTT_DIAGNOSTICS_PASSWORD: ${MQTT_DIAGNOSTICS_PASSWORD:-}
+      MQTT_DIAGNOSTICS_TLS: ${MQTT_DIAGNOSTICS_TLS:-}
+      INKPLATE_DIAGNOSTICS_DIR: /srv/inkplate/server/diagnostics
+    volumes:
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro
+      - inkplate-diagnostics:/srv/inkplate/server/diagnostics
     command: ["python3", "server/mqtt_diagnostics_server.py"]
     restart: on-failure
 
 volumes:
   inkplate-data:
+  inkplate-diagnostics:

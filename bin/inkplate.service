@@ -7,20 +7,24 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=inkplate
+User=inkplate-web
 Group=inkplate
-WorkingDirectory=/srv/inkplate
-EnvironmentFile=/etc/inkplate/weather.env
-ExecStartPre=/usr/bin/test -x /srv/inkplate/inkplate_venv/bin/python3
-ExecStartPre=/usr/bin/test -d /srv/inkplate
-ExecStartPre=/usr/bin/test -f /etc/inkplate/weather.env
-ExecStart=/srv/inkplate/inkplate_venv/bin/python3 /srv/inkplate/server/web_server.py
+Environment=INKPLATE_GROUP_READ=1
+Environment=INKPLATE_CONFIG_FILE=/srv/inkplate/server/config/config.yaml
+Environment=INKPLATE_DATA_DIR=/srv/inkplate/server/data
+Environment=INKPLATE_DIAGNOSTICS_DIR=/srv/inkplate/server/diagnostics
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/inkplate/current
+EnvironmentFile=/etc/inkplate/web.env
+ExecStartPre=/usr/bin/test -x /opt/inkplate/current/venv/bin/python3
+ExecStartPre=/usr/bin/test -d /opt/inkplate/current
+ExecStart=/opt/inkplate/current/venv/bin/python3 /opt/inkplate/current/server/web_server.py
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
-UMask=0077
+UMask=0027
 
 # Security hardening - adjust if your service needs broader access
 NoNewPrivileges=true
@@ -28,7 +32,6 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/srv/inkplate
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

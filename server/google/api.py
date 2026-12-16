@@ -58,7 +58,7 @@ class GoogleAPIService:
             return url
 
         def get_image(self, location, zoom=DEFAULT_ZOOM):
-            r = requests.get(self.get_url(location, zoom), timeout=30)
+            r = requests.get(self.get_url(location, zoom), timeout=(3, 5))
             r.raise_for_status()
             img = Image.open(BytesIO(r.content))
 

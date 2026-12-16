@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ from urllib.parse import urlsplit
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERVER_DIR = REPO_ROOT / "server"
 sys.path.insert(0, str(SERVER_DIR))
+sys.path.insert(0, str(REPO_ROOT / "bin"))
 
 from output_profiles import (  # noqa: E402
     DEFAULT_HEIGHT as DEFAULT_IMAGE_HEIGHT,
@@ -47,7 +49,8 @@ from weather.providers import FORECAST_PROVIDERS  # noqa: E402
 APP_USER = "inkplate"
 APP_GROUP = "inkplate"
 INSTALL_DIR = Path("/srv/inkplate")
-VENV_DIR = INSTALL_DIR / "inkplate_venv"
+RELEASES = Path("/opt/inkplate/releases")
+VENV_DIR = RELEASES / "pending" / "venv"
 NATIVE_ENV_FILE = Path("/etc/inkplate/weather.env")
 SERVICE_FILE = Path("/etc/systemd/system/inkplate.service")
 PRODUCER_SERVICE_FILE = Path("/etc/systemd/system/inkplate-producer.service")
@@ -145,6 +148,16 @@ def main() -> int:
         print("Preview first with: ./bin/install_proxmox --dry-run")
         return 0
     else:
+        if os.geteuid() and not args.dry_run:
+            validate_native_platform(False)
+            # One elevated process owns the private migration files and state handoff.
+            command = ["python3", str(repo_root / "bin/install_server.py"), "--mode", "systemd"]
+            if args.answers:
+                command.extend(["--answers", str(args.answers)])
+            if args.non_interactive:
+                command.append("--non-interactive")
+            run(command, sudo=True)
+            return 0
         install_systemd(repo_root, args.dry_run)
 
     print()
@@ -190,6 +203,91 @@ def ensure_repo_root(repo_root: Path) -> None:
         raise SystemExit(1)
 
 
+def is_direct(config):
+    service = config.get("weather.service")
+    if service and service != "weatherproxy" and service not in FORECAST_PROVIDERS:
+        raise SystemExit(f"Cannot automatically migrate provider {service!r}")
+    return service in FORECAST_PROVIDERS
+
+
+def managed_command(command):
+    files = [] if "-f" in command else ["-f", "docker-compose.yml"]
+    return [*command, *files, "-f", ".weathercal-migration/compose.json"]
+
+
+def resume_cutover(work, source, env, config, dry_run):
+    if dry_run or is_direct(config) or not (work / "pending.json").is_file():
+        return
+    try:
+        from calendar_setup import finish_cutover
+        finish_cutover(work, source, env)
+    except (ValueError, KeyError, OSError, ImportError) as exc:
+        raise SystemExit(f"Cannot complete the interrupted weather migration. Check {work} ({type(exc).__name__}).") from None
+
+
+def setup_proxy(root, mode, config, answers, dry_run, compose=None):
+    """Plan a standalone install or migrate the old producer exactly once."""
+    native = mode == "systemd"
+    if answers is None and not prompt_yes_no(
+            "Migrate direct weather to a private WeatherProxy and stop the old producer at cutover?",
+            default=not NON_INTERACTIVE, key="migrate_direct"):
+        raise SystemExit("Upgrade cancelled. Existing calendar configuration unchanged.")
+    if answers is not None:
+        answers["standalone"] = True
+        if native:
+            answers["start_now"] = prompt_yes_no("Start the new local proxy?", default=True, key="start_now")
+    location = prompt_text("Location ID", default="calendar", key="weather_proxy_location")
+    latitude = prompt_text("Latitude", key="latitude")
+    longitude = prompt_text("Longitude", key="longitude")
+    timezone = prompt_text("IANA time zone", key="timezone")
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        if not (-90 <= float(latitude) <= 90 and -180 <= float(longitude) <= 180):
+            raise ValueError()
+        ZoneInfo(timezone)
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", location):
+            raise ValueError()
+    except (ValueError, ZoneInfoNotFoundError):
+        raise SystemExit("Check location ID, coordinates and IANA timezone before installing.") from None
+    station = (answers["netatmo_enabled"] if answers else
+               config.get("current_conditions.source", config.get("current_temperature.source")) == "netatmo")
+    user = device = None
+    if station:
+        user = prompt_text("Authorized Netatmo user ID", key="netatmo_user_id")
+        device = prompt_text("Station ID (empty to keep configured station)", required=False,
+                             key="netatmo_device_id") or None
+    if answers is not None:
+        answers["weather_proxy_location"] = location
+        answers["weather_proxy_url"] = local_url(mode)
+    if dry_run:
+        print("Would stage private WeatherProxy settings, verify weather and retain a configuration backup.")
+        if answers is None:
+            print("Would stop the old producer before transferring the latest token.")
+        return
+    try:
+        from calendar_setup import provision
+        token = provision(
+            root=root, native=native, work=(NATIVE_ENV_FILE.parent / "migration" if native
+                                          else root / ".weathercal-migration"),
+            source=(INSTALL_DIR if native else root) / SERVER_CONFIG,
+            env=NATIVE_ENV_FILE if native else root / DOCKER_ENV_FILE,
+            proxy_url=local_url(mode), compose=compose,
+            managed=managed_command(compose) if compose else None,
+            mode=mode, station=station, options=dict(latitude=float(latitude), longitude=float(longitude),
+                timezone_name=timezone, location_id=location, netatmo_user_id=user,
+                netatmo_device_id=device),
+            settings=render_settings(answers, mode) if answers else None, answers=answers)
+    except ModuleNotFoundError as exc:
+        raise SystemExit(f"Migration needs PyYAML and requests on the installer host ({exc.name}).") from None
+    except ValueError as exc:
+        raise SystemExit(f"Cannot prepare WeatherProxy: {exc}") from None
+    except (KeyError, OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"WeatherProxy setup incomplete ({type(exc).__name__}). "
+                         "Check the migration plan and rerun before starting any old token owner.") from exc
+    if answers is not None:
+        answers.update(weather_proxy_token=token, weather_service="weatherproxy", netatmo_enabled=False)
+
+
 def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
     label = "Docker" if mode == "docker" else "Podman"
     compose_command = check_compose_runtime(mode, dry_run)
@@ -218,9 +316,23 @@ def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
     answers = None
     current_config = read_simple_yaml(existing_config_path(repo_root))
     require_renderer_migration(current_config, action)
+    if action != "fresh" and not dry_run and (repo_root / SERVER_CONFIG).is_file():
+        try:
+            import yaml
+        except ImportError:
+            raise SystemExit("Install python3-yaml and python3-requests before upgrading this Compose project.") from None
+    resume_cutover(repo_root / ".weathercal-migration", repo_root / SERVER_CONFIG,
+                   repo_root / DOCKER_ENV_FILE, current_config, dry_run)
+    if is_direct(current_config):
+        if action == "reconfigure":
+            raise SystemExit("Select update to migrate an existing direct-provider installation.")
+        setup_proxy(repo_root, mode, current_config, None, dry_run, compose_command)
+        action = "update"
     if action in ("fresh", "reconfigure", "update_reconfigure"):
         current_env = read_env_file(repo_root / DOCKER_ENV_FILE)
         answers = collect_answers(current_env, current_config, mode=mode)
+        if answers["weather_service"] != "weatherproxy":
+            setup_proxy(repo_root, mode, current_config, answers, dry_run, compose_command)
         # Docker and Podman bind mount this YAML read-only into containers
         # running as an unprivileged user whose UID/GID may not match the
         # installer user. Keep it UID/GID-agnostic for readability. It contains
@@ -253,6 +365,10 @@ def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
         )
 
     ensure_compose_config_readable(repo_root, dry_run=dry_run)
+    managed = repo_root / ".weathercal-migration/compose.json"
+    if managed.exists() or (dry_run and (is_direct(current_config) or (answers and answers.get("standalone")))):
+        compose_command = managed_command(compose_command)
+
 
     start_now = prompt_yes_no(
         f"Start or update the {label} containers now?",
@@ -272,7 +388,7 @@ def install_compose(repo_root: Path, dry_run: bool, mode: str) -> None:
         )
         try:
             run(
-                [*compose_command, "build", "inkplate"],
+                [*compose_command, "build", "inkplate", *(["weather-proxy"] if managed.exists() else [])],
                 dry_run=dry_run,
             )
             run(
@@ -352,7 +468,7 @@ def running_proxy_directory() -> Path | None:
         if (
             unit.get("ActiveState") != "active"
             or unit.get("SubState") != "running"
-            or unit.get("User") != "weatherproxy"
+            or unit.get("User") not in (("weatherproxy", "weatherproxy-web") if service.endswith("-web") else ("weatherproxy",))
             or not directory.is_absolute()
             or directory == Path("/")
         ):
@@ -450,6 +566,16 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
 
     validate_native_platform(dry_run)
     current_config = read_native_config()
+    if action in ("update", "update_reconfigure") and not dry_run:
+        # Legacy YAML may use flow mappings. Do not silently skip a migration
+        # on a host where the bootstrap Python lacks its YAML reader.
+        try:
+            import yaml
+        except ImportError:
+            run(["apt-get", "install", "-y", "python3-yaml"], sudo=True)
+            current_config = read_native_config()
+    if action == "reconfigure" and current_config and not (RELEASES.parent / "current").exists():
+        raise SystemExit("Update the installation before reconfiguring.")
     require_renderer_migration(current_config, action)
 
     if action in ("update", "update_reconfigure"):
@@ -459,10 +585,21 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
     if action in ("fresh", "update", "update_reconfigure"):
         install_native_prerequisites(dry_run)
         ensure_system_user(dry_run)
-        copy_repo(repo_root, INSTALL_DIR, dry_run)
+        global VENV_DIR
+        release = RELEASES / uuid.uuid4().hex
+        VENV_DIR = release / "venv"
+        copy_repo(repo_root, release, dry_run)
         ensure_venv(dry_run)
         refresh_dependencies(dry_run)
 
+    if not dry_run:
+        # Lock down the old service-owned ancestors before writing configuration.
+        protect_native_directories()
+    resume_cutover(NATIVE_ENV_FILE.parent / "migration", INSTALL_DIR / SERVER_CONFIG,
+                   NATIVE_ENV_FILE, current_config, dry_run)
+    if is_direct(current_config):
+        setup_proxy(repo_root, "systemd", current_config, None, dry_run)
+        action = "update"
     if action in ("fresh", "reconfigure", "update_reconfigure"):
         current_env = read_env_file(NATIVE_ENV_FILE)
         current_config = read_native_config()
@@ -471,6 +608,8 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
             current_config,
             mode="systemd",
         )
+        if answers["weather_service"] != "weatherproxy":
+            setup_proxy(repo_root, "systemd", current_config, answers, dry_run)
         write_text_atomic(
             INSTALL_DIR / SERVER_CONFIG,
             render_config(answers, mode="systemd"),
@@ -487,10 +626,14 @@ def install_systemd(repo_root: Path, dry_run: bool) -> None:
             sudo=True,
             sensitive=True,
         )
-        run(["chown", f"{APP_USER}:{APP_GROUP}", str(INSTALL_DIR / SERVER_CONFIG)], sudo=True, dry_run=dry_run)
         run(["chown", "root:root", str(NATIVE_ENV_FILE)], sudo=True, dry_run=dry_run)
 
+    prepare_native_roles(dry_run)
     if action in ("fresh", "update", "update_reconfigure"):
+        link = RELEASES.parent / "current"
+        staged = release.with_suffix(".link")
+        run(["ln", "-s", str(release), str(staged)], sudo=True, dry_run=dry_run)
+        run(["mv", "-Tf", str(staged), str(link)], sudo=True, dry_run=dry_run)
         run(
             ["bin/install_service", "--unit-file", "bin/inkplate.service", "--no-start"],
             sudo=True,
@@ -598,6 +741,7 @@ def collect_answers(
 
     answers: dict[str, object] = {}
     answers["renderer"] = DEFAULT_RENDERER
+    answers["status_password"] = answer_value("status_password", env.get("INKPLATE_STATUS_PASSWORD", ""))
     answers["host"] = prompt_ip_address(
         "Server bind IP",
         default=config.get("server.host", DEFAULT_HOST),
@@ -622,7 +766,14 @@ def collect_answers(
         default=config.get("location", DEFAULT_LOCATION),
         key="location",
     )
-    answers["weather_service"] = prompt_choice(
+    shared = (mode == "proxmox" or config.get("weather.service") == "weatherproxy"
+              or answer_value("weather_service", None) == "weatherproxy")
+    if mode != "proxmox" and not shared:
+        shared = prompt_choice("WeatherProxy deployment", [
+            ("standalone", "install a private local WeatherProxy"),
+            ("shared", "connect to an existing WeatherProxy")],
+            default="standalone", key="proxy_mode") == "shared"
+    answers["weather_service"] = "weatherproxy" if shared else prompt_choice(
         "Weather provider",
         weather_provider_choices(),
         default=config.get("weather.service", DEFAULT_WEATHER),
@@ -630,8 +781,8 @@ def collect_answers(
     )
     proxy_mode = answers["weather_service"] == "weatherproxy"
     if proxy_mode:
-        answers["weather_proxy_url"] = prompt_text("WeatherProxy URL", default=config.get("weather.url", "http://localhost:8090"), key="weather_proxy_url")
-        answers["weather_proxy_location"] = prompt_text("WeatherProxy location ID", default=config.get("weather.location", "landry"), key="weather_proxy_location")
+        answers["weather_proxy_url"] = prompt_text("WeatherProxy URL", default=config.get("weather.url", "" if mode == "proxmox" else "http://localhost:8090"), key="weather_proxy_url")
+        answers["weather_proxy_location"] = prompt_text("WeatherProxy location ID", default=config.get("weather.location", "calendar"), key="weather_proxy_location")
         answers["weather_proxy_token"] = prompt_secret("WeatherProxy API token (optional)", default=env.get("WEATHER_PROXY_TOKEN", ""), required=False, key="weather_proxy_token")
     answers["weather_api_key"] = "" if proxy_mode else prompt_secret(
         "Weather API key",
@@ -654,7 +805,7 @@ def collect_answers(
     answers["num_hourly_forecasts"] = prompt_int(
         "Number of forecast slots",
         default=int(config.get("weather.num_hourly_forecasts", DEFAULT_FORECASTS)),
-        minimum=1,
+        minimum=0,
         maximum=12,
         key="num_hourly_forecasts",
     )
@@ -837,6 +988,19 @@ def configured_refresh_minutes(
 
 
 def render_config(answers: dict[str, object], mode: str) -> str:
+    """Only the proxy client configuration is ever installed in the calendar."""
+    settings = dict(answers)
+    settings["weather_service"] = "weatherproxy"
+    settings.setdefault("weather_proxy_url", local_url(mode))
+    settings.setdefault("weather_proxy_location", "calendar")
+    return render_settings(settings, mode)
+
+
+def local_url(mode):
+    return "http://127.0.0.1:8090" if mode == "systemd" else "http://weather-proxy:8090"
+
+
+def render_settings(answers: dict[str, object], mode: str) -> str:
     token_file = "data/netatmo-token.json"
     alwayson = "true"
     default_mqtt_broker = container_host_alias(mode)
@@ -856,7 +1020,7 @@ def render_config(answers: dict[str, object], mode: str) -> str:
         f"  refreshminutes: {answers['refresh_minutes']}",
         "weather:",
         f"  service: {answers['weather_service']}",
-        "  apikey: ${WEATHER_API_KEY:-}" if answers["weather_service"] == "weatherproxy" else "  apikey: ${WEATHER_API_KEY}",
+        *([] if answers["weather_service"] == "weatherproxy" else ["  apikey: ${WEATHER_API_KEY}"]),
         *([
             f"  url: {json.dumps(str(answers['weather_proxy_url']))}",
             f"  location: {json.dumps(str(answers['weather_proxy_location']))}",
@@ -870,6 +1034,7 @@ def render_config(answers: dict[str, object], mode: str) -> str:
             answers.get("forecast_lead_minutes", DEFAULT_FORECAST_LEAD_MINUTES)
         ),
         f"  metric: {yaml_bool(bool(answers['metric']))}",
+        *([] if answers["weather_service"] == "weatherproxy" else [
         "current_conditions:",
         f"  source: {'netatmo' if answers['netatmo_enabled'] else 'weather'}",
         "  netatmo:",
@@ -881,10 +1046,11 @@ def render_config(answers: dict[str, object], mode: str) -> str:
         "    module_id: ${NETATMO_MODULE_ID:-}",
         "    wind_module_id: ${NETATMO_WIND_MODULE_ID:-}",
         "    rain_module_id: ${NETATMO_RAIN_MODULE_ID:-}",
+        ]),
         "google:",
         "  apikey: ${GOOGLE_API_KEY}",
         "  staticmaps_mapid: ${GOOGLE_STATICMAPS_MAPID}",
-        f"location: {answers['location']}",
+        f"location: {json.dumps(answers['location'])}",
         "outputs:",
         f"  default: {DEFAULT_OUTPUT_PROFILE}",
         "  profiles:",
@@ -922,17 +1088,19 @@ def render_env(
     build_metadata: dict | None = None,
 ) -> str:
     values = {
-        "WEATHER_API_KEY": str(answers["weather_api_key"]),
+        "WEATHER_PROXY_TOKEN": str(answers.get("weather_proxy_token", "")),
         "GOOGLE_API_KEY": str(answers["google_api_key"]),
         "GOOGLE_STATICMAPS_MAPID": str(answers["google_staticmaps_mapid"]),
     }
-    if answers.get("weather_service") == "weatherproxy":
-        values["WEATHER_PROXY_TOKEN"] = str(answers.get("weather_proxy_token", ""))
+    if answers.get("status_password"):
+        values["INKPLATE_STATUS_PASSWORD"] = str(answers["status_password"])
     if compose:
         build_metadata = build_metadata or {}
         values["INKPLATE_SERVER_PORT"] = str(
             answers.get("port", DEFAULT_PORT)
         )
+        if answers.get("standalone"):
+            values["COMPOSE_FILE"] = "docker-compose.yml:.weathercal-migration/compose.json"
         values["INKPLATE_IMAGE"] = "inkplate10-weather-cal:local"
         values["INKPLATE_BUILD_DATE"] = str(
             build_metadata.get("build_date", "unknown")
@@ -942,18 +1110,6 @@ def render_env(
         )
         values["INKPLATE_VERSION"] = str(
             build_metadata.get("version", "local")
-        )
-    if include_optional:
-        values.update(
-            {
-                "NETATMO_CLIENT_ID": str(answers["netatmo_client_id"]),
-                "NETATMO_CLIENT_SECRET": str(answers["netatmo_client_secret"]),
-                "NETATMO_REFRESH_TOKEN": str(answers["netatmo_refresh_token"]),
-                "NETATMO_DEVICE_ID": str(answers["netatmo_device_id"]),
-                "NETATMO_MODULE_ID": str(answers["netatmo_module_id"]),
-                "NETATMO_WIND_MODULE_ID": str(answers["netatmo_wind_module_id"]),
-                "NETATMO_RAIN_MODULE_ID": str(answers["netatmo_rain_module_id"]),
-            }
         )
     lines = [
         "# Generated by bin/install_server. Re-run the installer to update.",
@@ -1213,13 +1369,55 @@ def configure_privilege_escalation(dry_run: bool) -> None:
 
 def install_native_prerequisites(dry_run: bool) -> None:
     packages = [
+        "acl",
         "ca-certificates",
         "python3",
         "python3-pip",
         "python3-venv",
+        "python3-yaml",
+        "python3-requests",
     ]
     run(["apt-get", "update"], sudo=True, dry_run=dry_run)
     run(["apt-get", "install", "-y", "--no-install-recommends", *packages], sudo=True, dry_run=dry_run)
+
+
+def protect_native_directories():
+    for path in (INSTALL_DIR, INSTALL_DIR / "server", (INSTALL_DIR / SERVER_CONFIG).parent):
+        if path.is_symlink():
+            raise SystemExit(f"Refusing a symbolic link at {path}")
+        run(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", str(path)], sudo=True)
+    for path in (INSTALL_DIR / SERVER_CONFIG, NATIVE_ENV_FILE):
+        if path.is_symlink():
+            raise SystemExit(f"Refusing a symbolic link at {path}")
+
+
+def prepare_native_roles(dry_run: bool) -> None:
+    if dry_run:
+        print("Would isolate producer, web and diagnostics state and credentials")
+        return
+    for role in ("inkplate-web", "inkplate-diagnostics"):
+        if subprocess.run(["id", role], capture_output=True).returncode:
+            run(["useradd", "--system", "--gid", "inkplate", "--no-create-home",
+                 "--shell", "/usr/sbin/nologin", role], sudo=True)
+    for name, owner in (("data", "inkplate"), ("diagnostics", "inkplate-diagnostics")):
+        path = INSTALL_DIR / "server" / name
+        if path.is_symlink():
+            raise SystemExit(f"Refusing a symbolic link at {path}")
+        run(["install", "-d", "-m", "0750", "-o", owner, "-g", "inkplate", str(path)], sudo=True)
+    config = INSTALL_DIR / SERVER_CONFIG
+    if config.is_symlink() or NATIVE_ENV_FILE.is_symlink():
+        raise SystemExit("Calendar configuration must be a regular file")
+    run(["chown", "root:inkplate", str(config)], sudo=True)
+    run(["chmod", "0640", str(config)], sudo=True)
+    env = read_env_file(NATIVE_ENV_FILE)
+    for role, prefixes in {
+        "producer": ("GOOGLE_", "WEATHER_PROXY_TOKEN", "MQTT_WEATHER_"),
+        "web": ("WEATHER_PROXY_TOKEN", "INKPLATE_STATUS_PASSWORD"),
+        "diagnostics": ("MQTT_DIAGNOSTICS_",),
+    }.items():
+        text = "".join(f"{key}={format_env_value(value)}\n" for key, value in env.items()
+                       if key.startswith(prefixes))
+        write_text_atomic(NATIVE_ENV_FILE.with_name(role + ".env"), text, False, 0o600)
 
 
 def ensure_system_user(dry_run: bool) -> None:
@@ -1237,21 +1435,28 @@ def ensure_system_user(dry_run: bool) -> None:
 def copy_repo(repo_root: Path, install_dir: Path, dry_run: bool) -> None:
     prepare_version_manifest(repo_root, dry_run=dry_run)
     if repo_root.resolve() == install_dir.resolve():
-        print(f"Repository is already at {install_dir}; skipping copy.")
-        return
-    print(f"Copying application files to {install_dir}")
+        raise SystemExit("Install from a separate trusted checkout")
     if dry_run:
-        print(f"Would create {install_dir} and copy repository files excluding local/generated data.")
+        print(f"Would stage a new administrator-owned release in {install_dir}")
         return
-    run(["mkdir", "-p", str(install_dir)], sudo=True)
     with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp) / "inkplate"
-        ignore = install_copy_ignore(repo_root)
-        shutil.copytree(repo_root, tmp_path, ignore=ignore)
-        run(["cp", "-a", f"{tmp_path}/.", str(install_dir)], sudo=True)
+        stage = Path(tmp) / "runtime"
+        stage_calendar(repo_root, stage)
+        run(["install", "-d", "-m", "0755", str(install_dir)], sudo=True)
+        run(["cp", "-R", "--no-preserve=ownership,mode", f"{stage}/.", str(install_dir)], sudo=True)
+        run(["chmod", "-R", "u=rwX,go=rX", str(install_dir)], sudo=True)
     verify_installed_runtime(repo_root, install_dir)
-    run(["mkdir", "-p", str(install_dir / "server" / "config"), str(install_dir / "server" / "data")], sudo=True)
-    run(["chown", "-R", f"{APP_USER}:{APP_GROUP}", str(install_dir)], sudo=True)
+
+
+def stage_calendar(source, destination):
+    for entry in (source / "bin/calendar-runtime.txt").read_text().splitlines():
+        path = source / entry
+        if (Path(entry).is_absolute() or ".." in Path(entry).parts or not path.is_file()
+                or path.resolve() != source.resolve() / entry):
+            raise SystemExit(f"Invalid runtime input: {entry}")
+        target = destination / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
 
 
 def prepare_version_manifest(repo_root: Path, dry_run: bool) -> dict:
@@ -1286,7 +1491,7 @@ def verify_installed_runtime(repo_root: Path, install_dir: Path) -> None:
         Path(VERSION_MANIFEST_FILENAME),
         Path("server/server.py"),
         Path("server/producer_config.py"),
-        Path("bin/install_server.py"),
+        Path("server/web.py"),
     )
     mismatches = []
     for relative in runtime_files:
@@ -1309,40 +1514,12 @@ def verify_installed_runtime(repo_root: Path, install_dir: Path) -> None:
 
 
 def ensure_venv(dry_run: bool) -> None:
-    py = VENV_DIR / "bin" / "python"
-    if py.exists():
-        print(f"Virtualenv already exists: {VENV_DIR}")
-        return
-    run(["python3", "-m", "venv", str(VENV_DIR)], sudo=True, dry_run=dry_run)
-    run(["chown", "-R", f"{APP_USER}:{APP_GROUP}", str(VENV_DIR)], sudo=True, dry_run=dry_run)
+    run(["python3", "-m", "venv", str(VENV_DIR)], sudo=True, dry_run=dry_run, umask=0o022)
 
 
 def refresh_dependencies(dry_run: bool) -> None:
-    run(
-        [
-            "bin/refresh_deps",
-            "--venv",
-            str(VENV_DIR),
-            "--requirements",
-            str(INSTALL_DIR / "server" / "requirements.txt"),
-        ],
-        sudo=True,
-        dry_run=dry_run,
-    )
-    run(
-        [
-            str(VENV_DIR / "bin" / "python"),
-            "-m",
-            "pip",
-            "uninstall",
-            "-y",
-            "airium",
-            "selenium",
-        ],
-        sudo=True,
-        dry_run=dry_run,
-    )
-    run(["chown", "-R", f"{APP_USER}:{APP_GROUP}", str(VENV_DIR)], sudo=True, dry_run=dry_run)
+    run([str(VENV_DIR / "bin/python"), "-I", "-m", "pip", "install",
+         "-r", str(VENV_DIR.parent / "server/requirements.txt")], sudo=True, dry_run=dry_run, umask=0o022)
 
 
 def remove_legacy_application_logs(dry_run: bool) -> None:
@@ -1361,45 +1538,6 @@ def remove_legacy_application_logs(dry_run: bool) -> None:
         sudo=True,
         dry_run=dry_run,
     )
-
-
-def install_copy_ignore(repo_root: Path):
-    base_ignore = shutil.ignore_patterns(
-        ".git",
-        ".env",
-        ".venv",
-        "venv",
-        "env",
-        "build",
-        ".tools",
-        ".pytest_cache",
-        "__pycache__",
-        "*.pyc",
-        "*.log",
-        "netatmo-token.json",
-        "weather-proxy.yaml",
-        "weather.env",
-        "weather-proxy-install",
-        "*.sqlite3",
-        "*.sqlite3-wal",
-        "*.sqlite3-shm",
-    )
-
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        ignored = set(base_ignore(directory, names))
-        try:
-            relative = Path(directory).resolve().relative_to(repo_root.resolve())
-        except ValueError:
-            relative = Path()
-        if relative == Path("server/config"):
-            ignored.add("config.yaml")
-        if relative == Path("server/views"):
-            ignored.update({"calendar.png", "calendar.bmp"})
-        if relative == Path("server/views/html"):
-            ignored.update({"calendar.html", "map.png", "map.bmp"})
-        return ignored
-
-    return ignore
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -1438,6 +1576,31 @@ def read_simple_yaml(path: Path) -> dict[str, str]:
 
 
 def parse_simple_yaml(text: str) -> dict[str, str]:
+    # Keep bootstrap previews available without installing PyYAML. Where
+    # available use the same YAML semantics as the running calendar.
+    try:
+        import yaml
+    except ImportError:
+        return parse_bootstrap_yaml(text)
+    try:
+        config = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        raise SystemExit("Cannot read calendar YAML. Check the existing configuration.") from None
+    if not isinstance(config, dict):
+        raise SystemExit("Calendar configuration must be a mapping")
+    values = {}
+    def flatten(mapping, prefix):
+        for key, value in mapping.items():
+            name = prefix + str(key)
+            if isinstance(value, dict):
+                flatten(value, name + ".")
+            elif value is not None:
+                values[name] = str(value)
+    flatten(config, "")
+    return values
+
+
+def parse_bootstrap_yaml(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     stack: list[tuple[int, str]] = []
     for raw in text.splitlines():
@@ -1517,7 +1680,8 @@ def backup_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.bak.{timestamp}")
 
 
-def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool = True) -> subprocess.CompletedProcess[str] | None:
+def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool = True,
+        umask: int = -1) -> subprocess.CompletedProcess[str] | None:
     full_cmd = list(cmd)
     if sudo and os.geteuid() != 0:
         if not PRIVILEGE_PREFIX:
@@ -1531,7 +1695,7 @@ def run(cmd: list[str], dry_run: bool = False, sudo: bool = False, check: bool =
         print(f"Would run: {printable}")
         return None
     print(f"Running: {printable}")
-    return subprocess.run(full_cmd, check=check, text=True)
+    return subprocess.run(full_cmd, check=check, text=True, umask=umask)
 
 
 def print_preview(path: Path, text: str) -> None:

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import hashlib
 import os
+from PIL import Image
 import sys
 import time
 import logging.config
@@ -16,11 +18,8 @@ from renderers import build_renderer
 from weather.service import ForecastUnavailable
 from weather.snapshot import WeatherSnapshot
 from server_status import ServerStatus, sanitized_error, utc_now
-from weather.providers import (
-    ConfigurationError,
-    build_forecast_provider,
-    build_realtime_provider,
-)
+from weather.service import ProviderConfigurationError as ConfigurationError
+from weather.weatherproxy.weatherproxy import WeatherProxyService
 from google.api import GoogleAPIService
 
 cwd = os.path.dirname(os.path.realpath(__file__))
@@ -79,6 +78,8 @@ def run():
         return 0
 
     settings = ProducerConfig.from_config(config)
+    if os.environ.get("INKPLATE_GROUP_READ") == "1":
+        artifact_store.share_existing_outputs(settings.output_profiles)
     log.info(
         "Producer refresh interval: %s seconds (from %s)",
         settings.refresh_seconds,
@@ -105,56 +106,27 @@ def run():
         artifact_store,
         mode="always_on" if settings.always_on else "one_shot",
         refresh_seconds=settings.refresh_seconds,
-        forecast_provider=settings.weather_service,
-        realtime_provider=settings.realtime_config.get("source", "weather"),
+        forecast_provider="weatherproxy",
+        realtime_provider="weatherproxy",
         profiles=settings.output_profiles,
         mqtt_publisher=weather_publisher,
         metadata=None,
     )
     status.transition("starting")
 
-    weather_svc = build_weather_service(
-        settings.weather_service,
-        settings.weather_api_key,
-        settings.location,
-        settings.weather_metric,
-        settings.hourly_forecasts,
-        settings.forecast_slice_hours,
-        settings.forecast_lead_minutes,
-        **({"proxy_config": settings.weather_proxy_config} if settings.weather_service == "weatherproxy" else {}),
-    )
-    realtime_svc = build_realtime_provider(
-        settings.realtime_config,
+    weather_svc = WeatherProxyService(
+        **settings.weather_proxy_config,
         metric=settings.weather_metric,
-        base_dir=os.path.abspath(cwd),
+        num_hours=settings.hourly_forecasts,
+        forecast_slice_hours=settings.forecast_slice_hours,
+        forecast_lead_minutes=settings.forecast_lead_minutes,
     )
-
-    gapi = GoogleAPIService(settings.google_api_key)
-    map_location = settings.location
-    if settings.weather_service == "weatherproxy":
-        metadata = weather_svc.location_metadata()
-        map_location = f"{metadata['latitude']},{metadata['longitude']}"
-    map_file = os.path.join(cwd, "views", "html", "map.png")
-    try:
-        gapi.save_static_map(
-            settings.static_maps_id,
-            map_location,
-            map_file,
-        )
-    except Exception as exc:
-        log.error(
-            "Static map update failed: %s",
-            exception_text(exc, (settings.google_api_key,)),
-        )
-        return 1
-    map_url = "map.png"
+    map_url = CalendarMap(settings, artifact_store.root)
 
     if settings.always_on:
         while True:
             if not produce_artifacts(
                 weather_svc,
-                realtime_svc,
-                settings.weather_service,
                 settings.weather_metric,
                 weather_publisher,
                 map_url,
@@ -177,8 +149,6 @@ def run():
     else:
         success = produce_artifacts(
             weather_svc,
-            realtime_svc,
-            settings.weather_service,
             settings.weather_metric,
             weather_publisher,
             map_url,
@@ -191,48 +161,38 @@ def run():
         return 0 if success else 1
 
 
-def build_weather_service(
-    service_type,
-    apikey,
-    location,
-    metric,
-    num_hourly_forecasts,
-    forecast_slice_hours,
-    forecast_lead_minutes,
-    proxy_config=None,
-):
-    return build_forecast_provider(
-        service_type,
-        apikey=apikey,
-        location=location,
-        metric=metric,
-        num_hours=num_hourly_forecasts,
-        forecast_slice_hours=forecast_slice_hours,
-        forecast_lead_minutes=forecast_lead_minutes,
-        **({"proxy_config": proxy_config} if proxy_config is not None else {}),
-    )
+class CalendarMap:
+    """Resolve the optional background only after a successful proxy response."""
+
+    def __init__(self, settings, root):
+        self.settings = settings
+        self.root = root
+        self.retry_after = 0
+
+    def resolve(self, metadata):
+        settings = self.settings
+        location = f"{metadata['latitude']},{metadata['longitude']}"
+        key = hashlib.sha256(f"{location}/{settings.static_maps_id}".encode()).hexdigest()
+        path = self.root / "maps" / f"{key}.png"
+        if path.is_file():
+            try:
+                with Image.open(path) as image:
+                    image.load()
+                return path
+            except (OSError, ValueError, Image.DecompressionBombError):
+                path.unlink(missing_ok=True)
+        if time.monotonic() >= self.retry_after:
+            try:
+                GoogleAPIService(settings.google_api_key).save_static_map(
+                    settings.static_maps_id, location, path)
+                return path
+            except Exception as exc:
+                log.warning("Map unavailable (%s). Continuing without a map.", type(exc).__name__)
+                self.retry_after = time.monotonic() + 300
+        return None
 
 
-def apply_current_conditions(daily_summary, realtime_svc):
-    if realtime_svc is None:
-        return daily_summary
-
-    try:
-        current_conditions = realtime_svc.get_current_conditions()
-    except Exception as exc:
-        secrets = realtime_service_secrets(realtime_svc)
-        log.warning(
-            "Realtime conditions unavailable; using forecast conditions: %s",
-            exception_text(exc, secrets),
-        )
-        return daily_summary
-
-    return daily_summary.overlay(current_conditions)
-
-
-def build_weather_snapshot(
-    weather_svc, realtime_svc, weather_service_type, weather_metric
-):
+def build_weather_snapshot(weather_svc, weather_metric):
     try:
         forecast = weather_svc.fetch().validate()
     except ForecastUnavailable as exc:
@@ -240,19 +200,14 @@ def build_weather_snapshot(
         return WeatherSnapshot(
             daily_summary=exc.observations,
             hourly_forecasts=[],
-            weather_source=weather_service_type,
+            weather_source="weatherproxy",
             metric=weather_metric,
             forecast_error=sanitized_error("weather", exc),
         )
-    forecast.current = apply_current_conditions(
-        forecast.current,
-        realtime_svc,
-    )
-
     return WeatherSnapshot(
         daily_summary=None,
         hourly_forecasts=None,
-        weather_source=weather_service_type,
+        weather_source="weatherproxy",
         metric=weather_metric,
         forecast=forecast,
     )
@@ -286,8 +241,6 @@ def render_outputs(
 
 def produce_artifacts(
     weather_svc,
-    realtime_svc,
-    weather_service_type,
     weather_metric,
     weather_publisher,
     map_url,
@@ -298,7 +251,7 @@ def produce_artifacts(
     success_state="ready",
     next_refresh_seconds=None,
 ):
-    secrets = service_secrets(weather_svc, realtime_svc)
+    secrets = (getattr(weather_svc, "token", None),)
     cycle_started_at = utc_now()
     if status is not None:
         status.transition(
@@ -309,8 +262,6 @@ def produce_artifacts(
     try:
         snapshot = build_weather_snapshot(
             weather_svc,
-            realtime_svc,
-            weather_service_type,
             weather_metric,
         )
     except Exception as exc:
@@ -327,6 +278,9 @@ def produce_artifacts(
         return False
 
     try:
+        snapshot.show_forecast = weather_svc.num_hours > 0
+        if isinstance(map_url, CalendarMap):
+            map_url = map_url.resolve(weather_svc.metadata)
         log.info("Generating output profiles")
         render_outputs(
             snapshot,
@@ -400,26 +354,6 @@ def publish_weather_snapshot(weather_publisher, snapshot):
         return {"success": True, "error": None}
 
     return weather_publisher.publish_snapshot(snapshot)
-
-
-def realtime_service_secrets(service):
-    if service is None:
-        return ()
-    return tuple(
-        getattr(service, name, None)
-        for name in (
-            "client_secret",
-            "refresh_token",
-        )
-    )
-
-
-def service_secrets(weather_service, realtime_service):
-    return (
-        getattr(weather_service, "apikey", None),
-        getattr(weather_service, "token", None),
-        *realtime_service_secrets(realtime_service),
-    )
 
 
 if __name__ == "__main__":

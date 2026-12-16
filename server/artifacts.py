@@ -1,6 +1,7 @@
 import json
 import hashlib
 import os
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -9,7 +10,8 @@ DEFAULT_TEMPORARY_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 class ArtifactStore:
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
+        self.read_only = read_only
         self.root = Path(root)
 
     @property
@@ -30,6 +32,26 @@ class ArtifactStore:
 
     def output_path(self, profile, filename):
         return self.root / "outputs" / profile / filename
+
+    def share_existing_outputs(self, profiles):
+        """Upgrade old 0700/0600 artifacts as their unprivileged producer.
+
+        Never grant group access to token files, private settings or unrelated data.
+        """
+        for directory in [self.root / "outputs", *(self.root / "outputs" / name for name in profiles)]:
+            if directory.is_symlink():
+                raise ValueError("Unexpected symbolic link in output directory")
+            if directory.is_dir():
+                directory.chmod(0o750)
+        paths = [self.snapshot_path, self.status_path, self.ready_path]
+        paths.extend(self.output_path(name, profile.filename) for name, profile in profiles.items())
+        for path in paths:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid():
+                path.chmod(0o640, follow_symlinks=False)
 
     def write_snapshot(self, snapshot):
         self.write_json(self.snapshot_path, snapshot.to_payload())
@@ -128,7 +150,7 @@ class ArtifactStore:
                         output_sha256 = self.file_sha256(expected_path)
                     output_matches = output["sha256"] == output_sha256
                 status[name] = snapshot_matches and output_matches
-            if upgraded:
+            if upgraded and not self.read_only:
                 try:
                     self.write_json(self.ready_path, ready)
                 except OSError:
@@ -173,6 +195,8 @@ class ArtifactStore:
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as output:
+                if os.environ.get("INKPLATE_GROUP_READ") == "1":
+                    os.fchmod(fd, 0o640)
                 json.dump(value, output)
                 output.write("\n")
                 output.flush()
