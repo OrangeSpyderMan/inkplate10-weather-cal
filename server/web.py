@@ -37,7 +37,7 @@ def create_app(
 
     app = Flask(__name__)
     app.config["ARTIFACT_STORE"] = ArtifactStore(
-        data_dir or os.environ.get("INKPLATE_DATA_DIR", DEFAULT_DATA_DIR)
+        data_dir or os.environ.get("INKPLATE_DATA_DIR", DEFAULT_DATA_DIR), read_only=True
     )
     app.config["PWA_DIR"] = Path(pwa_dir or DEFAULT_PWA_DIR)
     app.config["STATUS_DIR"] = Path(status_dir or DEFAULT_STATUS_DIR)

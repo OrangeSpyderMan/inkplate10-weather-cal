@@ -1,3 +1,15 @@
+FROM python:3.15-slim-trixie AS stage
+WORKDIR /src
+COPY bin/calendar-runtime.txt .
+RUN --mount=type=bind,target=/checkout python3 - <<'PYTHON'
+from pathlib import Path
+import shutil
+for entry in Path("calendar-runtime.txt").read_text().splitlines():
+    target = Path("/runtime") / entry
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path("/checkout") / entry, target)
+PYTHON
+
 FROM python:3.15-slim-trixie
 
 ARG BUILD_DATE
@@ -38,11 +50,11 @@ RUN pip install --upgrade pip setuptools wheel \
         -r /tmp/requirements/requirements-pillow.txt \
     && rm -rf /tmp/requirements
 
-COPY --chown=${USERNAME}:${USERNAME} ./server ${HOMEDIR}/server
-COPY --chown=${USERNAME}:${USERNAME} ./.version.json ${HOMEDIR}/.version.json
-RUN mkdir -p ${HOMEDIR}/server/config ${HOMEDIR}/server/data \
+COPY --from=stage /runtime/ ${HOMEDIR}/
+RUN mkdir -p ${HOMEDIR}/server/config ${HOMEDIR}/server/data ${HOMEDIR}/server/diagnostics \
     && chmod 0755 ${HOMEDIR}/server/container_entrypoint.py \
-    && chown -R ${USERNAME}:${USERNAME} ${HOMEDIR}/server
+    && chown ${USERNAME}:${USERNAME} ${HOMEDIR}/server/data ${HOMEDIR}/server/diagnostics \
+    && chown root:root ${HOMEDIR}
 
 EXPOSE 8080
 CMD ["/srv/inkplate/server/container_entrypoint.py"]

@@ -3,16 +3,16 @@ services:
     logging:
       driver: journald
     volumes:
-      - ./server/config:/srv/inkplate/server/config:ro,Z
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro,z
 
   producer:
     logging:
       driver: journald
     volumes:
-      - ./server/config:/srv/inkplate/server/config:ro,Z
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro,z
 
   diagnostics:
     logging:
       driver: journald
     volumes:
-      - ./server/config:/srv/inkplate/server/config:ro,Z
+      - ./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro,z

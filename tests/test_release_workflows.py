@@ -115,7 +115,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for workflow in (publish_workflow, ci_workflow):
             self.assertIn("fetch-depth: 0", workflow)
             self.assertIn("bin/generate_version_manifest.py", workflow)
-        self.assertIn("COPY --chown=${USERNAME}:${USERNAME} ./.version.json", dockerfile)
+        self.assertIn("COPY bin/calendar-runtime.txt", dockerfile)
+        self.assertIn(".version.json", (REPO_ROOT / "bin/calendar-runtime.txt").read_text())
         self.assertNotIn("ENV INKPLATE_VERSION=", dockerfile)
 
     def test_container_workflows_build_only_pillow_image(self):

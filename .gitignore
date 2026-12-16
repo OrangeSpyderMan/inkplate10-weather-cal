@@ -136,3 +136,8 @@ server/netatmo-token.json
 
 # Local firmware configuration may contain WiFi and MQTT credentials.
 firmware-config.yaml
+
+/.weathercal-migration/
+/server/config/*.bak.*
+/.env.bak.*
+/server/config/weather.env

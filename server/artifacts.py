@@ -9,7 +9,8 @@ DEFAULT_TEMPORARY_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 class ArtifactStore:
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
+        self.read_only = read_only
         self.root = Path(root)
 
     @property
@@ -128,7 +129,7 @@ class ArtifactStore:
                         output_sha256 = self.file_sha256(expected_path)
                     output_matches = output["sha256"] == output_sha256
                 status[name] = snapshot_matches and output_matches
-            if upgraded:
+            if upgraded and not self.read_only:
                 try:
                     self.write_json(self.ready_path, ready)
                 except OSError:
@@ -173,6 +174,8 @@ class ArtifactStore:
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as output:
+                if os.environ.get("INKPLATE_GROUP_READ") == "1":
+                    os.fchmod(fd, 0o640)
                 json.dump(value, output)
                 output.write("\n")
                 output.flush()

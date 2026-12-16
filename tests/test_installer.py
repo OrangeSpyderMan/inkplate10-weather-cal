@@ -524,7 +524,7 @@ class InstallerCopyTests(unittest.TestCase):
 
         self.assertEqual(
             override.count(
-                "./server/config:/srv/inkplate/server/config:ro,Z"
+                "./server/config/config.yaml:/srv/inkplate/server/config/config.yaml:ro,z"
             ),
             3,
         )
@@ -1041,36 +1041,29 @@ class InstallerCopyTests(unittest.TestCase):
             15,
         )
 
-    def test_preserves_committed_png_assets_and_ignores_generated_images(self):
-        with tempfile.TemporaryDirectory() as temporary_dir:
-            root = pathlib.Path(temporary_dir)
-            html_dir = root / "server" / "views" / "html"
-            icon_dir = html_dir / "icon"
-            pwa_icon_dir = root / "server" / "views" / "pwa" / "icons"
-            icon_dir.mkdir(parents=True)
-            pwa_icon_dir.mkdir(parents=True)
-
-            ignore = install_server.install_copy_ignore(root)
-
-            self.assertNotIn(
-                "cloudy.png",
-                ignore(str(icon_dir), ["cloudy.png"]),
-            )
-            self.assertNotIn(
-                "weathercal-icon-192.png",
-                ignore(
-                    str(pwa_icon_dir),
-                    ["weathercal-icon-192.png"],
-                ),
-            )
-            self.assertIn(
-                "map.png",
-                ignore(str(html_dir), ["map.png", "styles.css"]),
-            )
-            self.assertIn(
-                "calendar.html",
-                ignore(str(html_dir), ["calendar.html", "styles.css"]),
-            )
+    def test_runtime_manifest_excludes_secrets_and_provider_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bin").mkdir()
+            manifest = (REPO_ROOT / "bin/calendar-runtime.txt").read_text()
+            (root / "bin/calendar-runtime.txt").write_text(manifest)
+            allowed = set(manifest.splitlines())
+            private = {"server/config/weather.env", "server/config/config.yaml", ".env.bak.1",
+                       ".remote/answers.json", "server/views/html/map.png", "firmware-config.yaml",
+                       "server/data/netatmo-token.json", "server/weather/netatmo/netatmo.py"}
+            for entry in allowed | private:
+                (root / entry).parent.mkdir(parents=True, exist_ok=True)
+                (root / entry).write_text("private" if entry in private else "asset")
+            staged = root / "release"
+            install_server.stage_calendar(root, staged)
+            self.assertTrue((staged / "server/views/html/icon/cloudy.png").exists())
+            self.assertFalse(any((staged / entry).exists() for entry in private))
+            self.assertFalse(any(path.startswith("server/weather_proxy/") for path in allowed))
+            context = (REPO_ROOT / ".dockerignore").read_text().splitlines()
+            for item in allowed:
+                self.assertIn("!" + item, context)
+                if item != ".version.json":
+                    self.assertTrue((REPO_ROOT / item).is_file())
 
     @mock.patch.object(install_server, "generate_version_manifest")
     def test_generates_version_manifest_for_checkout(
@@ -1128,7 +1121,7 @@ class InstallerCopyTests(unittest.TestCase):
                     pathlib.Path(".version.json"),
                     pathlib.Path("server/server.py"),
                     pathlib.Path("server/producer_config.py"),
-                    pathlib.Path("bin/install_server.py"),
+                    pathlib.Path("server/web.py"),
                 ):
                     (source / relative).parent.mkdir(parents=True, exist_ok=True)
                     (installed / relative).parent.mkdir(
@@ -1149,7 +1142,7 @@ class InstallerCopyTests(unittest.TestCase):
                     pathlib.Path(".version.json"),
                     pathlib.Path("server/server.py"),
                     pathlib.Path("server/producer_config.py"),
-                    pathlib.Path("bin/install_server.py"),
+                    pathlib.Path("server/web.py"),
                 ):
                     (source / relative).parent.mkdir(parents=True, exist_ok=True)
                     (installed / relative).parent.mkdir(

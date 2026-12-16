@@ -1237,21 +1237,27 @@ def ensure_system_user(dry_run: bool) -> None:
 def copy_repo(repo_root: Path, install_dir: Path, dry_run: bool) -> None:
     prepare_version_manifest(repo_root, dry_run=dry_run)
     if repo_root.resolve() == install_dir.resolve():
-        print(f"Repository is already at {install_dir}; skipping copy.")
-        return
-    print(f"Copying application files to {install_dir}")
+        raise SystemExit("Install from a separate trusted checkout")
     if dry_run:
-        print(f"Would create {install_dir} and copy repository files excluding local/generated data.")
+        print(f"Would stage a new administrator-owned release in {install_dir}")
         return
-    run(["mkdir", "-p", str(install_dir)], sudo=True)
     with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp) / "inkplate"
-        ignore = install_copy_ignore(repo_root)
-        shutil.copytree(repo_root, tmp_path, ignore=ignore)
-        run(["cp", "-a", f"{tmp_path}/.", str(install_dir)], sudo=True)
+        stage = Path(tmp) / "runtime"
+        stage_calendar(repo_root, stage)
+        run(["install", "-d", "-m", "0755", str(install_dir)], sudo=True)
+        run(["cp", "-R", "--no-preserve=ownership,mode", f"{stage}/.", str(install_dir)], sudo=True)
+        run(["chmod", "-R", "u=rwX,go=rX", str(install_dir)], sudo=True)
     verify_installed_runtime(repo_root, install_dir)
-    run(["mkdir", "-p", str(install_dir / "server" / "config"), str(install_dir / "server" / "data")], sudo=True)
-    run(["chown", "-R", f"{APP_USER}:{APP_GROUP}", str(install_dir)], sudo=True)
+
+
+def stage_calendar(source, destination):
+    for entry in (source / "bin/calendar-runtime.txt").read_text().splitlines():
+        path = source / entry
+        if not path.is_file() or path.resolve() != source.resolve() / entry:
+            raise SystemExit(f"Invalid runtime input: {entry}")
+        target = destination / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
 
 
 def prepare_version_manifest(repo_root: Path, dry_run: bool) -> dict:
@@ -1286,7 +1292,7 @@ def verify_installed_runtime(repo_root: Path, install_dir: Path) -> None:
         Path(VERSION_MANIFEST_FILENAME),
         Path("server/server.py"),
         Path("server/producer_config.py"),
-        Path("bin/install_server.py"),
+        Path("server/web.py"),
     )
     mismatches = []
     for relative in runtime_files:
@@ -1361,45 +1367,6 @@ def remove_legacy_application_logs(dry_run: bool) -> None:
         sudo=True,
         dry_run=dry_run,
     )
-
-
-def install_copy_ignore(repo_root: Path):
-    base_ignore = shutil.ignore_patterns(
-        ".git",
-        ".env",
-        ".venv",
-        "venv",
-        "env",
-        "build",
-        ".tools",
-        ".pytest_cache",
-        "__pycache__",
-        "*.pyc",
-        "*.log",
-        "netatmo-token.json",
-        "weather-proxy.yaml",
-        "weather.env",
-        "weather-proxy-install",
-        "*.sqlite3",
-        "*.sqlite3-wal",
-        "*.sqlite3-shm",
-    )
-
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        ignored = set(base_ignore(directory, names))
-        try:
-            relative = Path(directory).resolve().relative_to(repo_root.resolve())
-        except ValueError:
-            relative = Path()
-        if relative == Path("server/config"):
-            ignored.add("config.yaml")
-        if relative == Path("server/views"):
-            ignored.update({"calendar.png", "calendar.bmp"})
-        if relative == Path("server/views/html"):
-            ignored.update({"calendar.html", "map.png", "map.bmp"})
-        return ignored
-
-    return ignore
 
 
 def read_env_file(path: Path) -> dict[str, str]:
