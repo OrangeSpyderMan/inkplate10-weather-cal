@@ -85,7 +85,7 @@ assert not os.access(cache.parent / 'weather-web.json', os.W_OK)
 assert 'private-key' not in (cache.parent / 'weather-web.json').read_text()
 db = sqlite3.connect(cache)
 assert db.execute("SELECT COUNT(*) FROM documents WHERE key GLOB 'tokens/*'").fetchone()[0] == 0
-db.execute("INSERT INTO inbox(digest, account, received) VALUES(?, 'station', 1)", (sys.argv[3],))
+db.execute("INSERT INTO inbox(digest, account, received, payload) VALUES(?, 'station', 1, '{}')", (sys.argv[3],))
 db.commit()
 db.close()
 """
@@ -93,4 +93,4 @@ db.close()
         with self.store.connection() as db:
             db.execute("SELECT * FROM documents").fetchall()
             subprocess.run([*web, script, self.cache, self.vault, "worker-first"], check=True, cwd="/")
-        self.assertEqual(len(self.store.pending()), 2)
+        self.assertEqual({row["digest"] for row in self.store.pending()}, {"web-first", "worker-first"})
