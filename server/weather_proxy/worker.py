@@ -2,6 +2,8 @@ import copy
 import hashlib
 import json
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
 import random
 import time
 import uuid
@@ -46,6 +48,14 @@ class Worker:
         self.config, self.store, self.publisher, self.clock = config, store, publisher, clock
         self.owner = uuid.uuid4().hex
         self.providers = {}
+        self.release = os.environ.get("WEATHER_PROXY_RELEASE", "development")
+        self.pool = ThreadPoolExecutor(max_workers=1) if publisher else None
+        self.pending = {}
+        self.delivery = None
+        self.tokens = store
+        if os.environ.get("WEATHER_PROXY_TOKEN_PATH"):
+            from .storage import SQLiteStorage
+            self.tokens = SQLiteStorage(os.environ["WEATHER_PROXY_TOKEN_PATH"])
 
     def renew(self):
         if not self.store.lease("worker", self.owner, self.clock(), 300):
@@ -133,7 +143,7 @@ class Worker:
     def netatmo(self, account_id):
         key = f"netatmo/{account_id}"
         if key not in self.providers:
-            self.providers[key] = StoredNetatmo(account_id, self.config["accounts"][account_id], self.store)
+            self.providers[key] = StoredNetatmo(account_id, self.config["accounts"][account_id], self.tokens)
         return self.providers[key]
 
     def fetch_observations(self, account_id):
@@ -207,14 +217,52 @@ class Worker:
         except LeaseLost:
             return False
 
+    def flush_delivery(self):
+        # Only one broker operation in flight. While it runs, overwrite queued
+        # revisions for each location rather than growing a backlog.
+        if self.delivery:
+            name, revision, started, future = self.delivery
+            if not future.done():
+                return
+            try:
+                success = future.result()
+            except Exception:
+                success = False
+            self.renew()
+            status = {"success": success, "revision": revision, "attempt_at": started,
+                      "finished_at": iso(self.clock())}
+            if success:
+                status["published_at"] = status["finished_at"]
+            self.store.put(f"mqtt/status/{name}", status)
+            if revision is None and success:
+                known = self.store.get("mqtt/locations")["value"]["names"]
+                self.store.put("mqtt/locations", {"names": [n for n in known if n != name]})
+            self.delivery = None
+        if not self.publisher.connected.is_set():
+            return
+        while self.pending:
+            name = next(iter(self.pending))
+            payload = self.pending.pop(name)
+            if payload and self.publisher.delivered(name, payload):
+                continue
+            self.renew()
+            fn = self.publisher.publish if payload else self.publisher.remove
+            args = (name, payload) if payload else (name,)
+            self.delivery = (name, payload["revision"] if payload else None,
+                             iso(self.clock()), self.pool.submit(fn, *args))
+            break
+
     def _tick(self):
         self.accept_events()
         if self.publisher:
             published = self.store.get("mqtt/locations")
             known = set(published["value"]["names"]) if published else set()
             active = set(self.config["locations"])
-            removed = {name for name in known - active if self.publisher.remove(name)}
-            self.store.put("mqtt/locations", {"names": sorted((known - removed) | active)})
+            for name in sorted(known - active):
+                if not self.delivery or name != self.delivery[0]:
+                    self.pending[name] = None
+            if not published or active - known:
+                self.store.put("mqtt/locations", {"names": sorted(known | active)})
         for account_id, account in self.config["accounts"].items():
             if account["provider"] != "netatmo":
                 continue
@@ -248,11 +296,16 @@ class Worker:
             else:
                 payload = existing["value"]
             if self.publisher:
-                success = self.publisher.publish(name, payload)
-                self.store.put(f"mqtt/status/{name}", {"success": success,
-                               "revision": payload["revision"], "attempt_at": iso(self.clock())})
-        self.store.put("worker/status", {"last_tick_at": iso(self.clock())})
+                if not self.publisher.delivered(name, payload):
+                    self.pending[name] = payload
+        self.renew()
+        if self.publisher:
+            self.flush_delivery()
+        self.store.put("worker/status", {"last_tick_at": iso(self.clock()), "instance": self.owner,
+                                         "release": self.release, "pid": os.getpid()})
         return True
 
     def close(self):
+        if self.pool:
+            self.pool.shutdown(wait=True, cancel_futures=True)
         self.store.release("worker", self.owner)

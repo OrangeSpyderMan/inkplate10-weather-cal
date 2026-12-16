@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
 
@@ -21,7 +22,7 @@ def create_app(config=None, store=None, clock=time.time):
 
     @app.before_request
     def authorize():
-        if request.path in ("/api/v1/health", "/api/v1/integrations/netatmo/webhook"):
+        if request.path in ("/api/v1/health", "/api/v1/ready", "/api/v1/integrations/netatmo/webhook"):
             return
         token = config.get("api_token")
         if token and not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
@@ -30,6 +31,16 @@ def create_app(config=None, store=None, clock=time.time):
     @app.get("/api/v1/health")
     def health():
         return jsonify(status="ok")
+
+    @app.get("/api/v1/ready")
+    def readiness():
+        from .state import epoch
+        doc = store.get("worker/status")
+        status = doc["value"] if doc else {}
+        release = os.environ.get("WEATHER_PROXY_RELEASE", "development")
+        ready = (status.get("release") == release and
+                 0 <= clock() - epoch(status["last_tick_at"]) < 300)
+        return jsonify(status="ready" if ready else "waiting", release=release), 200 if ready else 503
 
     @app.get("/api/v1/locations")
     def locations():

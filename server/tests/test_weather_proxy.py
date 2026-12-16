@@ -368,6 +368,41 @@ class ProxyTests(StorageTests):
             self.assertEqual(client.publish.call_args.args[1], b"")
             publisher.close()
 
+    def test_worker_progress_requires_recent_matching_release(self):
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+        self.worker.tick()
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 200)
+        with mock.patch.dict("os.environ", WEATHER_PROXY_RELEASE="other"):
+            self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+        self.now += 301
+        self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
+
+    def test_broker_wait_never_blocks_heartbeat_or_records_skips(self):
+        import threading
+        broker = mock.Mock()
+        gate = threading.Event()
+        broker.delivered.return_value = False
+        broker.publish.side_effect = lambda *args: gate.wait(5)
+        self.worker.close()
+        worker = Worker(self.config, self.store, publisher=broker, clock=lambda: self.now)
+        worker.providers = self.worker.providers
+        try:
+            self.assertTrue(worker.tick())
+            self.now += 1
+            self.assertTrue(worker.tick())
+            self.assertFalse(worker.delivery[-1].done())
+            self.assertLessEqual(len(worker.pending), 2)
+            gate.set()
+            worker.delivery[-1].result(timeout=2)
+            broker.delivered.return_value = True
+            worker.tick()
+            self.assertIsNone(worker.delivery)
+            worker.tick()
+            self.assertEqual(self.store.get("mqtt/status/landry")["revision"], 1)
+        finally:
+            gate.set()
+            worker.close()
+
     def test_competing_worker_cannot_fetch_or_publish(self):
         self.worker.tick()
         second = Worker(self.config, SQLiteStorage(self.path), clock=lambda: self.now)
