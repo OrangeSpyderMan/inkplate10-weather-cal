@@ -78,7 +78,7 @@ class CacheHandoffTests(unittest.TestCase):
         script = """
 import os, sqlite3, sys
 from pathlib import Path
-cache, vault = map(Path, sys.argv[1:])
+cache, vault = map(Path, sys.argv[1:3])
 assert not os.access(vault, os.R_OK)
 assert not os.access(cache.parent, os.R_OK)
 assert not os.access(cache.parent / 'weather-web.json', os.W_OK)
