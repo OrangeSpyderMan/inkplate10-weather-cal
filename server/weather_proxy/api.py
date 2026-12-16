@@ -9,7 +9,7 @@ import time
 from flask import Flask, abort, jsonify, request
 
 from .config import load_config, validate
-from .state import convert_units, public_location, location_signature
+from .state import compose, convert_units, public_location, location_signature
 from .storage import open_storage
 
 
@@ -48,30 +48,13 @@ def create_app(config=None, store=None, clock=time.time):
         units = request.args.get("units", "metric")
         if units not in ("metric", "imperial"):
             abort(400, description="units must be metric or imperial")
-        payload = convert_units(payload, units)
-        # Readers also detect a stopped worker without updating cached records.
-        now = clock()
-        from .state import epoch
-        if payload.get("forecast", {}).get("fetched_at"):
-            maximum = config["locations"][name].get("forecast", {}).get("stale_minutes", 360) * 60
-            payload["forecast"]["stale"] |= now - epoch(payload["forecast"]["fetched_at"]) > maximum
-        for observation in payload.get("observations", []):
-            for measurement in observation["measurements"].values():
-                limits = [source.get("stale_minutes", 30) * 60 for source in config["locations"][name].get("observations", [])
-                          if source["account"] == observation["account"] and source["device_id"] == observation["device_id"]]
-                measurement["stale"] |= now - epoch(measurement["observed_at"]) > min(limits, default=1800)
-        for field, metadata in payload.get("measurement_metadata", {}).items():
-            if metadata.get("kind") == "forecast":
-                metadata["stale"] = payload["forecast"]["stale"]
-                continue
-            matches = [measurement for observation in payload.get("observations", [])
-                       if observation["module_id"] == metadata["module_id"]
-                       for key, measurement in observation["measurements"].items() if key == field]
-            if any(item["stale"] for item in matches):
-                metadata["stale"] = True
-                if isinstance(payload["current"].get(field), dict):
-                    payload["current"][field]["live"] = False
-        return payload
+        # Select observations against their original forecast even if the worker
+        # has stopped. No provider calls or writes are allowed on this path.
+        current = compose(store, name, config["locations"][name], config["accounts"], clock())
+        if current is None:
+            abort(503, description="Waiting for current location data")
+        current.update(revision=payload["revision"], generated_at=payload["generated_at"])
+        return convert_units(current, units)
 
     @app.get("/api/v1/locations/<name>/weather")
     def weather(name):

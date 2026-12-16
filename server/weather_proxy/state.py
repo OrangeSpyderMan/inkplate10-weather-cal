@@ -78,8 +78,15 @@ def compose(store, name, location, accounts, now):
         forecast = None
     if not forecast and not observations:
         return None
+    return select_conditions(name, location, forecast, observations, now)
+
+
+def select_conditions(name, location, forecast, observations, now):
     current = copy.deepcopy(forecast["current"]) if forecast else {}
-    forecast_stale = not forecast or now - epoch(forecast["fetched_at"]) > location.get("forecast", {}).get("stale_minutes", 360) * 60
+    hourly = [entry for entry in forecast["hourly"] if epoch(entry["dt"]) > now] if forecast else []
+    forecast_stale = not forecast or (not hourly and bool(forecast["hourly"])) or now - epoch(forecast["fetched_at"]) > location.get("forecast", {}).get("stale_minutes", 360) * 60
+    if forecast_stale:
+        current = {}
     metadata = {field: {"source": forecast["source"], "kind": "forecast",
                         "fetched_at": forecast["fetched_at"], "stale": forecast_stale}
                 for field in current} if forecast else {}
@@ -105,10 +112,6 @@ def compose(store, name, location, accounts, now):
                     current[field] = {**value, "source": "netatmo", "live": True}
                 else:
                     current[field] = measurement["value"]
-    stale = not forecast or now - epoch(forecast["fetched_at"]) > location.get("forecast", {}).get("stale_minutes", 360) * 60
-    hourly = [entry for entry in forecast["hourly"] if epoch(entry["dt"]) > now] if forecast else []
-    if forecast and not hourly and forecast["hourly"]:
-        stale = True
     return {
         "schema_version": "2.1", "location": public_location(name, location),
         "configuration": location_signature(location),
@@ -116,5 +119,6 @@ def compose(store, name, location, accounts, now):
         "current": current, "hourly": hourly, "observations": observations,
         "measurement_metadata": metadata,
         "forecast": {"available": forecast is not None,
-                     "fetched_at": forecast["fetched_at"] if forecast else None, "stale": stale},
+                     "fetched_at": forecast["fetched_at"] if forecast else None, "stale": forecast_stale,
+                     "sampling": "even" if forecast and forecast["source"] == "accuweather" else "interval"},
     }

@@ -197,6 +197,10 @@ class ProxyTests(StorageTests):
         self.now += 1900
         old = self.client.get("/api/v1/locations/landry/weather").json
         self.assertFalse(old["current"]["temperature"]["live"])
+        self.assertEqual(old["current"]["temperature"]["value"], 10)
+        self.assertNotIn("humidity", old["current"])
+        self.assertTrue(old["observations"][0]["measurements"]["temperature"]["stale"])
+        self.assertEqual(old["measurement_metadata"]["temperature"]["kind"], "forecast")
         self.worker.tick()
         current = self.client.get("/api/v1/locations/landry/weather").json
         self.assertEqual(current["current"]["temperature"]["value"], 10)

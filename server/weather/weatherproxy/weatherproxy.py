@@ -42,7 +42,7 @@ class WeatherProxyService:
     def _get(self, path):
         response = http.get(f"{self.url}/api/v1/{path}",
                             headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
-                            params={"units": "metric" if self.metric else "imperial"}, timeout=20)
+                            params={"units": "metric" if self.metric else "imperial"}, timeout=20, allow_redirects=False)
         try:
             if response.status_code != 200:
                 raise ValueError(f"WeatherProxy returned {response.status_code}")
@@ -79,19 +79,24 @@ class WeatherProxyService:
         if forecast["stale"]:
             raise ForecastUnavailable("WeatherProxy forecast is stale", fresh_observations(data))
         cutoff = datetime.now(timezone.utc) + timedelta(minutes=self.forecast_lead_minutes)
+        even = forecast.get("sampling") == "even"
         hourly = []
         for value in data["hourly"]:
             entry = dict(value)
             entry["dt"] = datetime.fromisoformat(entry["dt"])
             local = entry["dt"].astimezone(ZoneInfo(self.metadata["timezone"]))
             slot = local.toordinal() * 24 + local.hour
-            if entry["dt"] > cutoff and (data["source"] == "accuweather" or slot % self.forecast_slice_hours == 0):
+            if entry["dt"] > cutoff and (even or slot % self.forecast_slice_hours == 0):
                 hourly.append(entry)
         if len(hourly) < self.num_hours:
             raise ForecastUnavailable("WeatherProxy has insufficient future forecast slots",
                                       fresh_observations(data))
-        hourly = even_select(self.num_hours, hourly) if data["source"] == "accuweather" else hourly[:self.num_hours]
-        return ForecastData.from_dicts(data["current"], hourly).validate()
+        hourly = even_select(self.num_hours, hourly) if even else hourly[:self.num_hours]
+        # Older proxies could mark an overlay stale without removing its value.
+        metadata = data.get("measurement_metadata", {})
+        current = {key: value for key, value in data["current"].items()
+                   if not metadata.get(key, {}).get("stale")}
+        return ForecastData.from_dicts(current, hourly).validate()
 
 
 def build_provider(config):

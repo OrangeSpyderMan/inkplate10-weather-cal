@@ -39,6 +39,7 @@ class PillowCalendarRenderer:
             snapshot.hourly_forecasts,
             snapshot.generated_at,
             _asset_path(map_url),
+            show_forecast=getattr(snapshot, "show_forecast", True),
         )
 
         output = Path(output_path)
@@ -71,10 +72,11 @@ class CalendarCanvas:
         self.regular_path = ASSET_ROOT / "Merienda-Regular.ttf"
         self.bold_path = ASSET_ROOT / "Merienda-Bold.ttf"
 
-    def render(self, current, hourly, generated_at, map_path):
+    def render(self, current, hourly, generated_at, map_path, show_forecast=True):
         self._map(map_path)
         self._top(current, generated_at)
-        self._forecast(hourly)
+        if show_forecast:
+            self._forecast(hourly)
         self._footer(generated_at)
         if self.supersample > 1:
             self.image = self.image.resize(
@@ -137,7 +139,7 @@ class CalendarCanvas:
 
         rain = current.get("rain")
         if rain:
-            rain_value = rain.get("last_hour" if rain.get("source") == "netatmo" else "value")
+            rain_value = rain.get("last_hour" if rain.get("rate_basis") == "instantaneous" else "value")
             rain_unit = rain.get("rate_unit") or rain.get("unit", "") + "/h"
             if rain_unit == "mm/h" and rain_value is not None and float(rain_value) > 10:
                 rain_value = round(float(rain_value))

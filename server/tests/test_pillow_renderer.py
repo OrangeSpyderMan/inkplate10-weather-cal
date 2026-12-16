@@ -48,7 +48,7 @@ class PillowCalendarRendererTests(unittest.TestCase):
 
     def test_renders_netatmo_rainfall_over_the_past_hour(self):
         canvas = CalendarCanvas(825, 1200, supersample=1)
-        netatmo = {"source": "netatmo", "value": 0.2, "live": True}
+        netatmo = {"rate_basis": "instantaneous", "value": 0.2, "live": True}
         cases = (
             ({**netatmo, "last_hour": 2.5}, "2.5", True),
             ({**netatmo, "last_hour": 9.9}, "9.9", True),
