@@ -15,7 +15,6 @@ DEFAULT_HOST="::"
 DEFAULT_PORT=8080
 DEFAULT_REFRESH_MINUTES=180
 DEFAULT_LOCATION="Landry, FR"
-DEFAULT_WEATHER="openweathermapv3"
 DEFAULT_FORECASTS=6
 DEFAULT_FORECAST_SLICE_HOURS=3
 DEFAULT_FORECAST_LEAD_MINUTES=15
@@ -901,7 +900,7 @@ collect_configuration() {
 }
 
 render_configuration() {
-  local config_file="$1" env_file="$2" true_false current_source
+  local config_file="$1" env_file="$2" true_false
   [[ "$METRIC" == 1 ]] && true_false=true || true_false=false
   cat >"$config_file" <<EOF
 ---
