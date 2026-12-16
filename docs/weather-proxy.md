@@ -152,8 +152,8 @@ settings. Forecast credentials move into the proxy's private environment file;
 Netatmo module selections and the latest persisted refresh token are carried
 over. Legacy `current_temperature` configuration is supported.
 
-Migration reads YAML, so run the installer with the existing calendar virtualenv
-Python (which already has PyYAML and requests), or use the installed
+Run migration using a trusted Python installation with PyYAML and requests.
+Never run a service-owned virtual environment as root. You can also use the installed
 `weather-proxy migrate-calendar` command. Ordinary installation from an already
 prepared proxy YAML still needs only the standard library to bootstrap.
 
@@ -162,7 +162,7 @@ a proxy URL reachable **from the calendar runtime**; these cannot be safely
 inferred from a geocoding place name or from the installer's network namespace.
 
 ```sh
-/srv/inkplate/inkplate_venv/bin/python3 bin/install_weather_proxy.py \
+python3 bin/install_weather_proxy.py \
   --mode docker --migrate-calendar /srv/inkplate/server/config/config.yaml \
   --env-file /etc/inkplate/weather.env --latitude 45.57 --longitude 6.74 \
   --timezone Europe/Paris --location-id landry \

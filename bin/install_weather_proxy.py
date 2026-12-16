@@ -186,7 +186,7 @@ def main(argv=None):
         try:
             from weather_proxy.migrate import build_plan, write_plan, activate
         except ModuleNotFoundError:
-            parser.error("Migration requires PyYAML/requests: run this installer with the existing calendar virtualenv Python, or use weather-proxy migrate-calendar from the installed proxy package")
+            parser.error("Migration requires PyYAML/requests: run this installer with a trusted Python, or use weather-proxy migrate-calendar from the installed proxy package")
         if not args.replace_config and any((directory / name).exists() for name in ("weather-proxy.yaml", "weather.env")):
             parser.error("Proxy config already exists; select a new install directory or explicitly use --replace-config")
         migration_directory = (args.migration_dir or directory / "migration").resolve()
@@ -257,6 +257,13 @@ def main(argv=None):
         # Re-running updates the package but preserves state, config and secrets.
         if args.dry_run or subprocess.run(["id", "weatherproxy"], capture_output=True).returncode:
             run(["useradd", "--system", "--user-group", "--home-dir", directory, "--shell", "/usr/sbin/nologin", "weatherproxy"])
+        # Only the worker should read provider credentials. Keep the files
+        # administrator-owned even outside the systemd sandbox.
+        if args.dry_run or subprocess.run(["getent", "group", "weatherproxy-config"], capture_output=True).returncode:
+            run(["groupadd", "--system", "weatherproxy-config"])
+        if args.dry_run or "weatherproxy-config" not in subprocess.check_output(
+                ["id", "-Gn", "weatherproxy"], text=True).split():
+            run(["usermod", "-aG", "weatherproxy-config", "weatherproxy"])
         if args.dry_run or subprocess.run(["id", "weatherproxy-web"], capture_output=True).returncode:
             run(["useradd", "--system", "--gid", "weatherproxy", "--no-create-home",
                  "--shell", "/usr/sbin/nologin", "weatherproxy-web"])
@@ -278,8 +285,8 @@ def main(argv=None):
         for name in ("weather-proxy.yaml", "weather.env"):
             file = directory / name
             if args.dry_run or file.exists():
-                run(["chown", "weatherproxy:weatherproxy", file])
-                run(["chmod", "0400", file])
+                run(["chown", "root:weatherproxy-config", file])
+                run(["chmod", "0640", file])
         validate = ["runuser", "-u", "weatherproxy", "--", "env",
                     f"WEATHER_PROXY_ENV_FILE={directory}/weather.env",
                     f"WEATHER_PROXY_STORAGE_PATH={directory}/data/weather-proxy.sqlite3",

@@ -102,6 +102,10 @@ is reachable from the host at `127.0.0.1:8090` and from the calendar at
 IPv6-only shared service use an explicit address such as `http://[::1]:8090`
 for same-host traffic. Use authenticated HTTPS over a network.
 
+The native installer grants the worker read access to administrator-owned
+provider settings through the dedicated `weatherproxy-config` group. Keep
+that group exclusive to the worker.
+
 Native calendar releases and virtual environments live below
 `/opt/inkplate/releases`. The administrator switches `/opt/inkplate/current`.
 The producer, web server and diagnostics listener use separate identities and
